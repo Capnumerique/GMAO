@@ -342,6 +342,75 @@ async function ownSection(ctx, nom) {
   if (!r.length) fail(403, "Vous n'êtes pas le formateur référent de cette section");
 }
 
+// ---------------------------------------------------------------- Notifications e-mail (Brevo)
+const mailConf = () => ({ key: process.env.BREVO_API_KEY || "", from: process.env.MAIL_FROM || "", name: process.env.MAIL_FROM_NAME || "MARCEL · Promeo" });
+const mailOk = () => { const c = mailConf(); return !!(c.key && c.from); };
+const escH = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const SIGNATURE_TXT = "L'équipe MARCEL\nMaintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux\nPromeo Formation · site de Beauvais\n\nMessage automatique, merci de ne pas y répondre. Pour ne plus recevoir ce récapitulatif : menu « Notifications » dans MARCEL.";
+const signatureHtml = () => `<table role="presentation" style="margin-top:28px;border-top:3px solid #015B7D;padding-top:14px;width:100%"><tr><td style="font-family:Arial,sans-serif;font-size:13px;color:#4A4A49;line-height:1.5">
+  <b style="color:#015B7D;font-size:15px">L'équipe MARCEL</b><br>Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux<br>Promeo Formation · site de Beauvais<br>
+  <span style="font-size:11px;color:#7C7C7B">Message automatique, merci de ne pas y répondre. Pour ne plus recevoir ce récapitulatif : menu « Notifications » dans MARCEL.</span></td></tr></table>`;
+async function envoyerMail({ to, nom, sujet, html, text }) {
+  const c = mailConf(); if (!mailOk()) fail(503, "Envoi d'e-mails non configuré (clé Brevo et expéditeur manquants)");
+  let res;
+  try {
+    res = await fetch("https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": c.key, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ sender: { name: c.name, email: c.from }, to: [{ email: to, name: nom || undefined }], subject: sujet, htmlContent: html, textContent: text }) });
+  } catch (e) { fail(502, "Service d'envoi injoignable : " + e.message); }
+  if (!res.ok) { const t = await res.text().catch(() => ""); fail(502, `Le service d'envoi a refusé le message (${res.status}) ${t.slice(0, 160)}`); }
+}
+const fmtD = (d) => { const x = String(d || "").slice(0, 10); return x ? x.split("-").reverse().join("/") : ""; };
+async function construireDigest(u, appUrl) {
+  const perim = u.perimetre === "tous" ? "" : `AND e.domaine='${u.perimetre === "batiment" ? "batiment" : "pedagogique"}'`;
+  const permS = u.perimetre === "tous" ? "" : `AND s.domaine='${u.perimetre === "batiment" ? "batiment" : "pedagogique"}'`;
+  const blocs = []; let n = 0;
+  const add = (titre, lignes, couleur = "#015B7D") => { if (lignes.length) { n += lignes.length; blocs.push({ titre, lignes, couleur }); } };
+  const mes = await q(`SELECT i.id, i.titre, i.statut, i.date_prevue, e.code, e.nom AS enom, (i.date_prevue IS NOT NULL AND i.date_prevue < current_date) AS retard FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id
+    WHERE i.sandbox_id IS NULL AND i.assigne_id=$1 AND i.statut IN ('demandee','planifiee','en_cours') ORDER BY i.date_prevue NULLS LAST, i.id LIMIT 20`, [u.id]);
+  add("Interventions qui vous sont assignées", mes.map((i) => `${i.retard ? "⚠ En retard · " : ""}${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""}${i.date_prevue ? " (prévue le " + fmtD(i.date_prevue) + ")" : ""}`), "#E3051A");
+  const pl = await q(`SELECT p.titre, p.prochaine_date, e.code, e.nom AS enom FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.assigne_id=$1 AND p.prochaine_date <= current_date + 7 ORDER BY p.prochaine_date LIMIT 20`, [u.id]);
+  add("Maintenance préventive à réaliser (7 jours)", pl.map((p) => `${p.titre} — ${p.code} ${p.enom} (échéance ${fmtD(p.prochaine_date)})`));
+  if (["admin", "responsable", "technicien", "pilote"].includes(u.role)) {
+    const dem = await q(`SELECT i.titre, e.code, e.nom AS enom, i.priorite FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND i.statut='demandee' AND i.assigne_id IS NULL ${perim} ORDER BY i.id LIMIT 20`);
+    add("Demandes à traiter (non assignées)", dem.map((i) => `${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""}${i.priorite === "urgente" || i.priorite === "haute" ? " · priorité " + i.priorite : ""}`), "#0EA3DD");
+    const stk = await q(`SELECT s.designation, s.reference, s.quantite, s.unite, s.seuil_alerte FROM stocks s WHERE s.sandbox_id IS NULL AND s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte ${permS} ORDER BY s.designation LIMIT 20`);
+    add("Stocks sous le seuil d'alerte", stk.map((x) => `${x.designation} (${x.reference}) : ${Number(x.quantite)} ${x.unite} pour un seuil de ${Number(x.seuil_alerte)}`), "#014560");
+  }
+  if (u.role === "admin" || u.role === "formateur") {
+    const scope = u.role === "admin" ? "TRUE" : `pu.section IN (SELECT nom FROM sections WHERE formateur_id=${Number(u.id)})`;
+    const c = Number((await q(`SELECT count(*)::int AS n FROM propositions pr JOIN users pu ON pu.id=pr.user_id WHERE pr.statut='en_attente' AND ${scope}`))[0].n);
+    if (c) add("Modifications d'apprentis à valider", [`${c} proposition(s) en attente de votre validation`], "#F2A900");
+  }
+  if (!n) return null;
+  const date = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Paris" });
+  const sujet = `MARCEL · ${n} point${n > 1 ? "s" : ""} à traiter — ${date}`;
+  const html = `<div style="background:#EAF0F4;padding:20px 0"><table role="presentation" style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;overflow:hidden;font-family:Arial,sans-serif;width:100%"><tr><td style="background:#015B7D;color:#fff;padding:18px 24px">
+    <div style="font-size:24px;font-weight:bold;letter-spacing:1px">MARCEL</div><div style="font-size:12px;opacity:.85">Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux</div></td></tr>
+    <tr><td style="padding:22px 24px;color:#181818;font-size:14px;line-height:1.5"><p style="margin:0 0 14px">Bonjour ${escH(u.prenom || u.nom)}, voici votre récapitulatif du ${escH(date)}.</p>
+    ${blocs.map((b) => `<h3 style="margin:18px 0 6px;font-size:15px;color:${b.couleur};border-left:4px solid ${b.couleur};padding-left:8px">${escH(b.titre)}</h3><ul style="margin:0;padding-left:20px">${b.lignes.map((l) => `<li style="margin:3px 0">${escH(l)}</li>`).join("")}</ul>`).join("")}
+    <p style="margin:22px 0 0"><a href="${escH(appUrl)}" style="background:#015B7D;color:#fff;text-decoration:none;padding:10px 20px;border-radius:20px;font-weight:bold;display:inline-block">Ouvrir MARCEL</a></p>${signatureHtml()}</td></tr></table></div>`;
+  const text = `Bonjour ${u.prenom || u.nom},\n\n${blocs.map((b) => `${b.titre}\n${b.lignes.map((l) => " - " + l).join("\n")}`).join("\n\n")}\n\nOuvrir MARCEL : ${appUrl}\n\n${SIGNATURE_TXT}`;
+  return { sujet, html, text, n };
+}
+async function lancerNotifications(appUrl) {
+  if (!mailOk()) return { envoyes: 0, erreurs: 0, ignore: "Envoi d'e-mails non configuré" };
+  const users = await q(`SELECT id, email, nom, prenom, role, perimetre FROM users WHERE actif AND notif AND email LIKE '%@%' AND role IN ('admin','responsable','technicien','pilote','formateur','prestataire')
+    AND (expire_le IS NULL OR expire_le >= current_date) ORDER BY id LIMIT 250`);
+  let envoyes = 0, erreurs = 0;
+  for (const u of users) {
+    let d = null;
+    try {
+      d = await construireDigest(u, appUrl); if (!d) continue;
+      await envoyerMail({ to: u.email, nom: `${u.prenom || ""} ${u.nom}`.trim(), sujet: d.sujet, html: d.html, text: d.text });
+      await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut) VALUES ($1,$2,$3,$4,'envoye')", [u.id, u.email, d.sujet, d.n]); envoyes++;
+    } catch (e) {
+      erreurs++; await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut, erreur) VALUES ($1,$2,$3,$4,'erreur',$5)", [u.id, u.email, d ? d.sujet : "(construction)", d ? d.n : 0, String(e.message || e).slice(0, 300)]).catch(() => {});
+    }
+  }
+  return { envoyes, erreurs, destinataires: users.length };
+}
+const sameStr = (a, b) => { if (a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; };
+
 // ---------------------------------------------------------------- Routeur API
 async function handle(req, segs, url, inject) {
   const method = req.method;
@@ -383,6 +452,12 @@ async function handle(req, segs, url, inject) {
     return json({ ok: true }, 200, { "set-cookie": await issueSession(u.id, u.role) });
   }
   if (a === "auth" && b === "logout") return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
+
+ if (a === "cron" && b === "notifications" && method === "POST") {
+    const tok = process.env.CRON_TOKEN || "";
+    if (tok.length < 20 || !sameStr(tok, req.headers.get("x-cron-token") || "")) fail(403, "Jeton invalide");
+    return json(await lancerNotifications(new URL(req.url).origin));
+  }
 
   // ---------- Authentifié
   if (method !== "GET" && req.headers.get("x-requested-with") !== "gmao") fail(403, "Requête refusée");
@@ -529,6 +604,25 @@ async function handle(req, segs, url, inject) {
   }
 
   // ---------- Utilisateurs : admin (tous), Responsable Opérations (équipe bâtiment), formateur (ses apprentis)
+  if (a === "auth" && b === "notif") {
+    if (method === "PUT") { const body = await req.json(); await q("UPDATE users SET notif=$1 WHERE id=$2", [!!body.actif, me.id]); return json({ ok: true }); }
+    const r = (await q("SELECT notif FROM users WHERE id=$1", [me.id]))[0];
+    return json({ actif: !!r.notif, avec_email: /@/.test(me.email || ""), configure: mailOk() });
+  }
+  if (a === "notifications") {
+    need(ctx, "users");
+    if (method === "GET" && b === "statut") return json({ configure: mailOk(), expediteur: mailOk() ? mailConf().from : null, derniers: await q("SELECT id, destinataire, sujet, nb_points, statut, erreur, created_at FROM notifications_log ORDER BY id DESC LIMIT 15") });
+    if (method === "POST" && b === "test") {
+      const u = (await q("SELECT email, nom, prenom FROM users WHERE id=$1", [me.id]))[0];
+      if (!/@/.test(u.email)) fail(400, "Votre compte n'a pas d'adresse e-mail");
+      const sujet = "MARCEL · e-mail de test";
+      try { await envoyerMail({ to: u.email, nom: u.nom, sujet, html: `<div style="font-family:Arial,sans-serif;font-size:14px"><p>Bonjour ${escH(u.prenom || u.nom)}, l'envoi d'e-mails de MARCEL fonctionne.</p>${signatureHtml()}</div>`, text: `Bonjour, l'envoi d'e-mails de MARCEL fonctionne.\n\n${SIGNATURE_TXT}` }); }
+      catch (e) { await q("INSERT INTO notifications_log (user_id, destinataire, sujet, statut, erreur) VALUES ($1,$2,$3,'erreur',$4)", [me.id, u.email, sujet, String(e.message).slice(0, 300)]); throw e; }
+      await q("INSERT INTO notifications_log (user_id, destinataire, sujet, statut) VALUES ($1,$2,$3,'test')", [me.id, u.email, sujet]);
+      return json({ ok: true, destinataire: u.email });
+    }
+    if (method === "POST" && b === "lancer") return json(await lancerNotifications(new URL(req.url).origin));
+  }
   if (a === "users") {
     const roles = manageRoles(ctx);
     if (!roles.length) fail(403, "Droits insuffisants pour cette action");
@@ -536,7 +630,7 @@ async function handle(req, segs, url, inject) {
     const mine = admin ? "TRUE"
       : has(ctx, "staff") ? `role IN ('technicien','prestataire','utilisateur','lecteur')`
       : `(role='apprenant' AND (section IN (SELECT nom FROM sections WHERE formateur_id=${me.id}) OR sandbox_id IN (SELECT id FROM sandboxes WHERE formateur_id=${me.id})))`;
-    const cols = "id,email,nom,prenom,role,actif,must_change_password,created_at,last_login,CASE role WHEN 'formateur' THEN 'pedagogique' WHEN 'apprenant' THEN 'pedagogique' WHEN 'technicien' THEN 'batiment' WHEN 'responsable' THEN 'batiment' ELSE perimetre END AS perimetre,sandbox_id,expire_le,section,(verrou_jusqua > now()) AS verrouille";
+    const cols = "id,email,nom,prenom,notif,role,actif,must_change_password,created_at,last_login,CASE role WHEN 'formateur' THEN 'pedagogique' WHEN 'apprenant' THEN 'pedagogique' WHEN 'technicien' THEN 'batiment' WHEN 'responsable' THEN 'batiment' ELSE perimetre END AS perimetre,sandbox_id,expire_le,section,(verrou_jusqua > now()) AS verrouille";
     if (method === "GET") return json(await q(`SELECT ${cols} FROM users WHERE ${mine} ORDER BY nom`));
     if (method === "POST" && b === "apprenants") { need(ctx, "apprenants"); return await creerApprentis(ctx, await req.json()); }
     const parse = async (body, isNew, targetRole) => {
@@ -566,6 +660,7 @@ async function handle(req, segs, url, inject) {
         out.sandbox_id = sid;
       }
       if (body.actif !== undefined) out.actif = !!body.actif;
+      if (body.notif !== undefined) out.notif = !!body.notif;
       return out;
     };
     if (method === "POST") {

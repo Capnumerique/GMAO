@@ -234,7 +234,7 @@ async function shell() {
   const banner = isAppPrenti() ? `<div class="sbbanner" role="status"><b>Mode apprenti</b> — vos modifications sont envoyées au formateur : elles ne s’appliquent qu’après sa validation. <a href="#/validations">Suivre mes propositions</a></div>` : S.sandbox ? `<div class="sbbanner" role="status"><b>Bac à sable : ${esc(S.sandbox.nom)}</b> — données fictives, sans effet sur la production.${S.sandbox.consignes || S.sandbox.description ? ' <button class="btn sm sec" data-act="consignes">Consignes</button>' : ''}</div>` : '';
   $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><div class="bt"><div class="bn"><b>${APP_NAME}</b><em>GMAO</em></div><small>${esc(SIGLE)}</small></div></a><div class="sp"></div>
     <div class="userbox">${sbSel}<button data-act="scan" class="scanbtn" aria-label="Scanner un QR code">Scanner</button><span class="who">${esc(S.user.prenom)} ${esc(S.user.nom)} · <span class="badge b-mag">${esc(L.role[S.user.role])}</span></span>
-    <button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
+    <button data-act="notif">Notifications</button><button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
     <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${icon(k)}<span>${esc(k === 'validations' && !can('valider') ? 'Mes propositions' : l)}</span>${k === 'validations' && S.pending ? ` <span class="badge b-warn">${S.pending}</span>` : ''}</a>`).join('')}</nav><main id="view"></main></div>
     ${can('iv.c') || can('iv.w') ? '<button class="fab" data-act="iv-new" aria-label="Signaler un problème">+ Signaler</button>' : ''}`;
 }
@@ -644,6 +644,7 @@ const ROLE_HELP = {
   utilisateur: 'consultation et signalement de pannes', lecteur: 'consultation seule, journal inclus', prestataire: 'voit et clôture uniquement les interventions qui lui sont assignées',
 };
 async function vUsers() {
+  const mail = can('users') ? await api('notifications/statut').catch(() => null) : null;
   const [rows, sbs, secs] = await Promise.all([api('users'), can('apprenants') ? api('sandboxes') : Promise.resolve([]), can('users') || can('apprenants') ? api('sections') : Promise.resolve([]), loadRefs()]);
   S.users = rows; S.sbList = sbs; S.sections = secs;
   const sbName = (id) => (sbs.find((x) => x.id === id) || {}).nom;
@@ -653,6 +654,8 @@ async function vUsers() {
     { label: 'Dernière connexion', h: (r) => fmtDT(r.last_login) },
     { label: '', h: (r) => `<button class="btn sec sm" data-act="us-edit" data-id="${r.id}">Modifier</button>${r.id !== S.user.id ? ` <button class="btn dng sm" data-act="us-del" data-id="${r.id}">Suppr.</button>` : ''}` }];
   view(`<div class="pagehead"><h1>${can('users') ? 'Utilisateurs' : can('staff') ? 'Mon équipe bâtiment' : 'Mes apprentis'}</h1>${can('apprenants') ? '<button class="btn sec" data-act="us-quick">+ Créer des apprentis</button>' : ''}<button class="btn" data-act="us-new">+ ${can('users') || can('staff') ? 'Nouvel utilisateur' : 'Nouvel apprenti'}</button></div>
+   ${mail ? `<div class="card" style="margin-bottom:1rem"><h2>E-mails de notification</h2>${mail.configure ? `<p>Envoi actif depuis <b>${esc(mail.expediteur)}</b>. Un récapitulatif part chaque jour ouvré vers 7 h 30 aux comptes concernés. <button class="btn sec sm" data-act="mail-test">Envoyer un e-mail de test</button></p>` : '<p><span class="badge b-warn">Non configuré</span> Ajoutez les secrets GitHub <code>BREVO_API_KEY</code>, <code>MAIL_FROM</code> et <code>CRON_TOKEN</code>, puis relancez le déploiement.</p>'}
+     ${mail.derniers.length ? table([{ label: 'Date', h: (r) => fmtDT(r.created_at) }, { label: 'Destinataire', k: 'destinataire' }, { label: 'Objet', k: 'sujet' }, { label: 'État', h: (r) => (r.statut === 'erreur' ? `<span class="badge b-warn" title="${esc(r.erreur || '')}">Erreur</span>` : r.statut === 'test' ? '<span class="badge">Test</span>' : '<span class="badge b-ok">Envoyé</span>') }], mail.derniers) : ''}</div>` : ''}
    ${can('users') ? `<div class="card" style="margin-bottom:1rem"><b>Profils.</b><ul class="rolehelp">${Object.entries(ROLE_HELP).map(([r, h]) => `<li><span class="badge b-mag">${esc(L.role[r])}</span> ${esc(h)}</li>`).join('')}</ul><span class="small">Le périmètre (pédagogique / bâtiment) limite ce qu’un compte voit et modifie. L’expiration désactive automatiquement les comptes temporaires (stagiaires, prestataires). Après 5 mots de passe erronés, le compte est verrouillé 15 minutes.</span></div>` : ''}${table(cols, rows)}`);
 }
 async function vSections() {
@@ -683,6 +686,7 @@ function usForm(id) {
     fields: [{ k: 'prenom', label: 'Prénom' }, { k: 'nom', label: 'Nom', req: true }, { k: 'email', label: adm ? 'Email (ou identifiant pour un apprenti)' : 'Identifiant', req: true },
       ...(adm ? [{ k: 'role', label: 'Profil', type: 'select', req: true, options: roleOpts }, ...(can('users') ? [{ k: 'perimetre', label: 'Périmètre', type: 'select', req: true, options: entries(L.perimetre), hint: 'Formateur / apprenti = pédagogique, technicien / responsable = bâtiment : imposé automatiquement' }] : [])] : []),
       { k: 'section', label: 'Section (apprentis)', list: (S.sections || []).map((x) => x.nom) },
+      { k: 'notif', label: 'Recevoir le récapitulatif quotidien par e-mail', type: 'checkbox', def: true },
       { k: 'sandbox_id', label: 'Bac à sable (apprentis)', type: 'select', options: sbOpts, hint: adm ? 'Vide = l’apprenti travaille sur le parc réel, ses modifications étant soumises à validation' : '' },
       { k: 'expire_le', label: 'Expiration du compte', type: 'date', hint: 'Facultatif' },
       ...(id ? [{ k: 'actif', label: 'Compte actif', type: 'checkbox' }, { k: 'deverrouiller', label: 'Déverrouiller le compte', type: 'checkbox' }] : []),
@@ -750,6 +754,14 @@ const A = {
   pw: () => formModal({ title: 'Changer mon mot de passe', fields: [{ k: 'current', label: 'Mot de passe actuel', type: 'password', req: true }, { k: 'next', label: 'Nouveau mot de passe (10 caractères min.)', type: 'password', req: true }, { k: 'again', label: 'Confirmer', type: 'password', req: true }],
     onSubmit: async (d) => { if (d.next !== d.again) throw new Error('Les deux mots de passe diffèrent'); await api('auth/password', 'POST', d); closeModal(); toast('Mot de passe modifié'); } }),
   seg: (d) => { F[d.v][d.k] = d.val; render(); },
+  notif: async () => {
+    const st = await api('auth/notif');
+    formModal({ title: 'Notifications par e-mail', values: { actif: st.actif }, submit: 'Enregistrer',
+      note: st.avec_email ? (st.configure ? 'Un récapitulatif est envoyé les jours ouvrés, seulement s’il y a quelque chose à traiter : interventions et plans qui vous sont assignés, et selon votre profil les demandes, stocks sous seuil et validations.' : 'L’envoi d’e-mails n’est pas encore activé par l’administrateur.') : 'Votre compte n’a pas d’adresse e-mail : aucune notification ne peut vous être envoyée.',
+      fields: [{ k: 'actif', label: 'Recevoir le récapitulatif quotidien par e-mail', type: 'checkbox', full: true }],
+      onSubmit: async (d) => { await api('auth/notif', 'PUT', { actif: !!d.actif }); closeModal(); toast('Préférence enregistrée'); } });
+  },
+  'mail-test': async () => { const r = await api('notifications/test', 'POST', {}); toast('E-mail de test envoyé à ' + r.destinataire); render(); },
   'cal-nav': (d) => { const n = new Date(); const c = Number(d.d) === 0 ? { y: n.getFullYear(), m: n.getMonth() } : (() => { const x = new Date(S.cal.y, S.cal.m + Number(d.d), 1); return { y: x.getFullYear(), m: x.getMonth() }; })(); S.cal = c; render(); },
   'cal-day': (d) => calDay(d.date),
   'cal-open': (d) => { if (d.kind === 'iv') ivOpen(d.id); else { closeModal(); plForm(d.id); } },

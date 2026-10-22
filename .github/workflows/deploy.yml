@@ -22,10 +22,20 @@ jobs:
       - name: Déploiement
         env:
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          SETUP_CODE: ${{ secrets.SETUP_CODE }}
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_FROM_NAME: ${{ secrets.MAIL_FROM_NAME }}
+          CRON_TOKEN: ${{ secrets.CRON_TOKEN }}
         run: |
+          ARGS=(--env "JWT_SECRET=$JWT_SECRET" --env "SETUP_CODE=$SETUP_CODE")
+          [ -n "$BREVO_API_KEY" ] && ARGS+=(--env "BREVO_API_KEY=$BREVO_API_KEY")
+          [ -n "$MAIL_FROM" ] && ARGS+=(--env "MAIL_FROM=$MAIL_FROM")
+          [ -n "$MAIL_FROM_NAME" ] && ARGS+=(--env "MAIL_FROM_NAME=$MAIL_FROM_NAME")
+          [ -n "$CRON_TOKEN" ] && ARGS+=(--env "CRON_TOKEN=$CRON_TOKEN")
           npx --yes neonctl@latest functions deploy "$FUNCTION_SLUG" --src dist/neon --no-bundle --runtime nodejs24 \
-            --project-id "$NEON_PROJECT_ID" --branch "$NEON_BRANCH_ID" \
-            --env "JWT_SECRET=${{ secrets.JWT_SECRET }}" --env "SETUP_CODE=${{ secrets.SETUP_CODE }}"
+            --project-id "$NEON_PROJECT_ID" --branch "$NEON_BRANCH_ID" "${ARGS[@]}"
       - name: Vérification
         run: |
           URL="https://${NEON_BRANCH_ID}-${FUNCTION_SLUG}.compute.c-7.eu-central-1.aws.neon.tech"

@@ -2,6 +2,9 @@ import { execSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 mkdirSync("dist-test", { recursive: true });
 execSync("node scripts/build.mjs", { stdio: "inherit", env: { ...process.env, DB_SHIM: new URL("./shim.mjs", import.meta.url).pathname, EXTERNAL: "@electric-sql/pglite", OUT: "dist-test/index.mjs" } });
+process.env.BREVO_API_KEY = "test-key"; process.env.MAIL_FROM = "marcel@test.fr"; process.env.CRON_TOKEN = "c".repeat(40);
+const mails = []; let mailStatus = 201;
+globalThis.fetch = async (url, opts) => { if (String(url).includes("api.brevo.com")) { mails.push({ url: String(url), headers: opts.headers, body: JSON.parse(opts.body) }); return new Response(mailStatus === 201 ? "{}" : "refusé", { status: mailStatus }); } throw new Error("fetch inattendu " + url); };
 process.env.JWT_SECRET = "x".repeat(40); process.env.SETUP_CODE = "code123"; process.env.DATABASE_URL = "pglite";
 const { default: app } = await import(new URL("../dist-test/index.mjs", import.meta.url));
 let pass = 0, failn = 0;
@@ -349,6 +352,37 @@ r = await call("GET", "/api/zones", null, adm); ck("zones rattachées à Beauvai
 
 r = await call("GET", "/api/stockage", null, adm); ck("indicateur de stockage (admin)", r.s === 200 && r.j.utilise > 0 && r.j.limite > 0 && r.j.documents >= 0, r.j);
 r = await call("GET", "/api/stockage", null, pil.c); ck("indicateur réservé à l'admin", r.s === 403);
+
+// --- e-mails
+r = await call("POST", "/api/cron/notifications", null); ck("cron sans jeton refusé", r.s === 403);
+r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "mauvais" } })); ck("cron mauvais jeton refusé", r.status === 403);
+r = await call("GET", "/api/notifications/statut", null, adm); ck("statut e-mail", r.s === 200 && r.j.configure === true && r.j.expediteur === "marcel@test.fr", r.j);
+r = await call("GET", "/api/notifications/statut", null, pil.c); ck("statut réservé à l'admin", r.s === 403);
+r = await call("POST", "/api/notifications/test", null, adm); ck("e-mail de test", r.s === 200 && r.j.destinataire === "admin@test.fr", r.j);
+const m0 = mails[mails.length - 1]; ck("appel Brevo conforme", m0.url === "https://api.brevo.com/v3/smtp/email" && m0.headers["api-key"] === "test-key" && m0.body.sender.email === "marcel@test.fr" && m0.body.to[0].email === "admin@test.fr" && m0.body.htmlContent.includes("L'équipe MARCEL") && m0.body.textContent.includes("Promeo Formation"), m0.body.sender);
+await call("POST", "/api/equipements", { nom: "Pompe <b>test</b>", domaine: "pedagogique" }, adm);
+const eqN = (await call("GET", "/api/equipements", null, adm)).j.find((e) => e.nom.startsWith("Pompe"));
+await call("POST", "/api/interventions", { titre: "Fuite <script>", equipement_id: eqN.id, priorite: "urgente" }, adm);
+const n0 = mails.length;
+r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } })); const cj = await r.json();
+ck("cron avec jeton", r.status === 200 && cj.envoyes >= 1 && cj.erreurs === 0, cj);
+const dm = mails.slice(n0); ck("récapitulatifs envoyés", dm.length === cj.envoyes && dm.every((x) => /^MARCEL · \d+ point/.test(x.body.subject)), dm.map((x) => x.body.subject));
+ck("aucun envoi aux comptes sans e-mail (apprentis)", dm.every((x) => x.body.to[0].email.includes("@")));
+ck("contenu échappé", dm.every((x) => !x.body.htmlContent.includes("<script>") && !x.body.htmlContent.includes("<b>test</b>")) && dm.some((x) => x.body.htmlContent.includes("Fuite &lt;script&gt;")));
+const adminMail = dm.find((x) => x.body.to[0].email === "admin@test.fr"); ck("admin reçoit les demandes à traiter", adminMail && adminMail.body.htmlContent.includes("Demandes à traiter"));
+const pilId = (await call("GET", "/api/users", null, adm)).j.find((u) => u.role === "pilote");
+if (pilId) {
+  await call("PUT", "/api/users/" + pilId.id, { notif: false }, adm);
+  const n1 = mails.length; await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } }));
+  ck("compte désabonné exclu", !mails.slice(n1).some((x) => x.body.to[0].email === pilId.email));
+}
+r = await call("PUT", "/api/auth/notif", { actif: false }, pil.c); ck("désabonnement personnel", r.s === 200);
+r = await call("GET", "/api/auth/notif", null, pil.c); ck("préférence lue", r.j.actif === false && r.j.configure === true, r.j);
+mailStatus = 401;
+r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } })); const ce = await r.json(); ck("erreurs d'envoi comptées", ce.erreurs >= 1 && ce.envoyes === 0, ce);
+r = await call("POST", "/api/notifications/test", null, adm); ck("test en échec signalé", r.s === 502, r.j);
+r = await call("GET", "/api/notifications/statut", null, adm); ck("journal d'envoi", r.j.derniers.some((x) => x.statut === "erreur") && r.j.derniers.some((x) => x.statut === "envoye"), r.j.derniers.map((x) => x.statut));
+mailStatus = 201;
 
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
