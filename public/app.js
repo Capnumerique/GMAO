@@ -232,7 +232,7 @@ async function shell() {
   if (can('sandbox')) { try { sbs = await api('sandboxes'); } catch { /* ignore */ } if (S.sb && !sbs.some((x) => String(x.id) === String(S.sb))) { S.sb = null; store.set('marcel_sb', null); } }
   const sbSel = can('sandbox') ? `<select data-sbsel aria-label="Environnement"><option value="">Production</option>${sbs.filter((x) => x.actif).map((x) => `<option value="${x.id}" ${String(x.id) === String(S.sb) ? 'selected' : ''}>Bac : ${esc(x.nom)}</option>`).join('')}</select>` : '';
   const banner = isAppPrenti() ? `<div class="sbbanner" role="status"><b>Mode apprenti</b> — vos modifications sont envoyées au formateur : elles ne s’appliquent qu’après sa validation. <a href="#/validations">Suivre mes propositions</a></div>` : S.sandbox ? `<div class="sbbanner" role="status"><b>Bac à sable : ${esc(S.sandbox.nom)}</b> — données fictives, sans effet sur la production.${S.sandbox.consignes || S.sandbox.description ? ' <button class="btn sm sec" data-act="consignes">Consignes</button>' : ''}</div>` : '';
-  $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><b>${APP_NAME}</b><em>GMAO</em></a><div class="sp"></div>
+  $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><div class="bt"><div class="bn"><b>${APP_NAME}</b><em>GMAO</em></div><small>${esc(SIGLE)}</small></div></a><div class="sp"></div>
     <div class="userbox">${sbSel}<button data-act="scan" class="scanbtn" aria-label="Scanner un QR code">Scanner</button><span class="who">${esc(S.user.prenom)} ${esc(S.user.nom)} · <span class="badge b-mag">${esc(L.role[S.user.role])}</span></span>
     <button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
     <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${icon(k)}<span>${esc(k === 'validations' && !can('valider') ? 'Mes propositions' : l)}</span>${k === 'validations' && S.pending ? ` <span class="badge b-warn">${S.pending}</span>` : ''}</a>`).join('')}</nav><main id="view"></main></div>
@@ -504,17 +504,50 @@ async function ivOpen(id) {
 }
 
 /* ---------- Préventif ---------- */
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 async function vPreventif() {
-  const f = F.pl; const rows = await api('plans?' + qs(f));
+  const { vue, ...fq } = F.pl; const cal = vue === 'cal';
+  const rows = await api('plans?' + qs(fq));
   const cols = [{ label: 'Plan', h: (r) => `<b>${esc(r.titre)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Équipement', h: (r) => `${esc(r.equipement_code)} · ${esc(r.equipement_nom)}` },
     { label: 'Périodicité', h: (r) => `${r.periodicite_jours} j` }, { label: 'Prochaine échéance', h: (r) => (r.du ? `<span class="badge b-warn">${fmtDate(r.prochaine_date)}</span>` : fmtDate(r.prochaine_date)) },
     { label: 'Assigné à', k: 'assigne' }, { label: 'Actif', h: (r) => (r.actif ? 'Oui' : 'Non') },
     ...(can('pl.w') ? [{ label: '', h: (r) => `<button class="btn sm" data-act="pl-gen" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Générer</button> <button class="btn sec sm" data-act="pl-edit" data-id="${r.id}">Modifier</button>${can('pl.w') ? ` <button class="btn dng sm" data-act="pl-del" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
-  view(`<div class="pagehead"><h1>Maintenance préventive</h1>${can('pl.w') ? '<button class="btn sec" data-act="pl-gen-all">Générer les échéances dues</button><button class="btn" data-act="pl-new">+ Nouveau plan</button>' : ''}</div>
-   <div class="filters">${seg('pl', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${search('pl')}</div>${table(cols, rows)}`);
+  const head = `<div class="pagehead"><h1>Maintenance préventive</h1>${can('pl.w') ? '<button class="btn sec" data-act="pl-gen-all">Générer les échéances dues</button><button class="btn" data-act="pl-new">+ Nouveau plan</button>' : ''}</div>
+   <div class="filters">${seg('pl', 'vue', [['', 'Liste'], ['cal', 'Calendrier']])}${seg('pl', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${search('pl')}</div>`;
+  if (!cal) { view(head + table(cols, rows)); return; }
+  const ivs = (await api('interventions?ouvertes=1').catch(() => [])).filter((i) => i.type === 'preventif' && i.date_prevue && (!F.pl.domaine || i.domaine === F.pl.domaine));
+  const now = new Date(); if (!S.cal) S.cal = { y: now.getFullYear(), m: now.getMonth() };
+  const first = new Date(S.cal.y, S.cal.m, 1); const start = new Date(first); start.setDate(1 - ((first.getDay() + 6) % 7));
+  const days = Array.from({ length: 42 }, (_, k) => { const d = new Date(start); d.setDate(start.getDate() + k); return d; });
+  const from = ymd(days[0]), to = ymd(days[41]), today = ymd(now);
+  const ev = {}; const add = (date, e) => { (ev[date] = ev[date] || []).push(e); };
+  for (const p of rows.filter((r) => r.actif)) {
+    const per = Math.max(1, Number(p.periodicite_jours) || 1); const d0 = new Date(dval(p.prochaine_date) + 'T12:00:00');
+    for (let k = 0, d = new Date(d0); k < 400 && ymd(d) <= to; k++, d.setDate(d.getDate() + per)) {
+      const y = ymd(d); if (y < from) continue;
+      add(y, { kind: 'plan', id: p.id, titre: p.titre, eq: p.equipement_code, nom: p.equipement_nom, assigne: p.assigne, cls: k === 0 ? (y < today ? 'late' : y === today ? 'now' : 'next') : 'proj', label: k === 0 ? (y < today ? 'En retard' : 'Échéance') : 'Prévu' });
+    }
+  }
+  for (const i of ivs) { const y = dval(i.date_prevue); if (y >= from && y <= to) add(y, { kind: 'iv', id: i.id, titre: i.titre, eq: i.equipement_code, nom: i.equipement_nom, assigne: i.assigne, cls: y < today ? 'late' : y === today ? 'now' : 'next', label: 'Intervention ' + (L.statutIn[i.statut] || '').toLowerCase() }); }
+  S.calEv = ev;
+  const chip = (e) => `<button type="button" class="chip ${e.cls}" data-act="cal-open" data-kind="${e.kind}" data-id="${e.id}" title="${esc(e.eq + ' · ' + e.titre + ' — ' + e.label)}"><b>${esc(e.eq)}</b> ${esc(e.titre)}</button>`;
+  const cell = (d) => { const y = ymd(d), list = ev[y] || []; const out = d.getMonth() !== S.cal.m;
+    return `<div class="day ${out ? 'out' : ''} ${y === today ? 'today' : ''}" data-act="cal-day" data-date="${y}"><div class="dn">${d.getDate()}${list.length ? `<span class="n ${list.some((e) => e.cls === 'late') ? 'late' : ''}">${list.length}</span>` : ''}</div>${list.slice(0, 3).map(chip).join('')}${list.length > 3 ? `<div class="more">+ ${list.length - 3} autre(s)</div>` : ''}</div>`; };
+  view(head + `<div class="calhead"><button class="btn sec sm" data-act="cal-nav" data-d="-1" aria-label="Mois précédent">‹</button><h2>${MOIS[S.cal.m]} ${S.cal.y}</h2><button class="btn sec sm" data-act="cal-nav" data-d="1" aria-label="Mois suivant">›</button><button class="btn sec sm" data-act="cal-nav" data-d="0">Aujourd’hui</button>
+    <span class="legend"><i class="chip late">En retard</i><i class="chip now">Aujourd’hui</i><i class="chip next">À venir</i><i class="chip proj">Prévision</i></span></div>
+   <div class="cal"><div class="dow">${['lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'].map((x) => `<div>${x}</div>`).join('')}</div><div class="grid7">${days.map(cell).join('')}</div></div>`);
 }
-async function plForm(id, eqId) {
-  const [eqs, cur] = await Promise.all([eqOpts(), id ? api('plans/' + id) : Promise.resolve({ equipement_id: eqId || '', actif: true })]);
+function calDay(date) {
+  const list = (S.calEv || {})[date] || [];
+  const dt = new Date(date + 'T12:00:00');
+  openModal(`${head(dt.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}
+   ${list.length ? table([{ label: 'Équipement', h: (e) => `${esc(e.eq)} · ${esc(e.nom)}` }, { label: 'Opération', h: (e) => `<b>${esc(e.titre)}</b>` }, { label: 'État', h: (e) => `<span class="chip ${e.cls}">${esc(e.label)}</span>` }, { label: 'Assigné à', h: (e) => esc(e.assigne || '—') }], list, (e) => `data-act="cal-open" data-kind="${e.kind}" data-id="${e.id}"`) : '<p class="small">Rien de prévu ce jour.</p>'}
+   <div class="actions">${can('pl.w') ? `<button class="btn sec" data-act="pl-new" data-date="${date}">+ Plan à cette date</button>` : ''}<button class="btn" data-act="close">Fermer</button></div>`, true);
+}
+async function plForm(id, eqId, date) {
+  const [eqs, cur] = await Promise.all([eqOpts(), id ? api('plans/' + id) : Promise.resolve({ equipement_id: eqId || '', actif: true, prochaine_date: date || '' })]);
   formModal({ title: id ? 'Modifier le plan' : 'Nouveau plan préventif', values: cur, fields: [
     { k: 'titre', label: 'Intitulé', req: true, full: true }, { k: 'equipement_id', label: 'Équipement', type: 'select', req: true, options: eqs, full: true },
     { k: 'periodicite_jours', label: 'Périodicité (jours)', type: 'number', req: true }, { k: 'prochaine_date', label: 'Prochaine échéance', type: 'date', req: true },
@@ -717,6 +750,9 @@ const A = {
   pw: () => formModal({ title: 'Changer mon mot de passe', fields: [{ k: 'current', label: 'Mot de passe actuel', type: 'password', req: true }, { k: 'next', label: 'Nouveau mot de passe (10 caractères min.)', type: 'password', req: true }, { k: 'again', label: 'Confirmer', type: 'password', req: true }],
     onSubmit: async (d) => { if (d.next !== d.again) throw new Error('Les deux mots de passe diffèrent'); await api('auth/password', 'POST', d); closeModal(); toast('Mot de passe modifié'); } }),
   seg: (d) => { F[d.v][d.k] = d.val; render(); },
+  'cal-nav': (d) => { const n = new Date(); const c = Number(d.d) === 0 ? { y: n.getFullYear(), m: n.getMonth() } : (() => { const x = new Date(S.cal.y, S.cal.m + Number(d.d), 1); return { y: x.getFullYear(), m: x.getMonth() }; })(); S.cal = c; render(); },
+  'cal-day': (d) => calDay(d.date),
+  'cal-open': (d) => { if (d.kind === 'iv') ivOpen(d.id); else { closeModal(); plForm(d.id); } },
   csv: (d) => csvExport(d.n),
   'eq-new': () => eqForm(), 'eq-open': (d) => eqOpen(d.id), 'eq-edit': (d) => eqForm(d.id),
   'eq-del': async (d) => { if (askDel('cet équipement (ses interventions sont conservées)')) { await api('equipements/' + d.id, 'DELETE'); closeModal(); toast('Supprimé'); render(); } },
@@ -753,7 +789,7 @@ const A = {
   },
   'iv-comment': async (d) => { const t = $('#cm').value.trim(); if (!t) return; await api(`interventions/${d.id}/commentaires`, 'POST', { texte: t }); await ivOpen(d.id); },
   'iv-piece': async (d) => { await api(`interventions/${d.id}/pieces`, 'POST', { stock_id: $('#ps').value, quantite: $('#pq').value, zone_id: $('#pz').value }); toast('Consommation enregistrée'); await ivOpen(d.id); },
-  'pl-new': (d) => plForm(null, d.eq), 'pl-edit': (d) => plForm(d.id),
+  'pl-new': (d) => plForm(null, d.eq, d.date), 'pl-edit': (d) => plForm(d.id),
   'pl-del': async (d) => { if (askDel('ce plan')) { await api('plans/' + d.id, 'DELETE'); render(); } },
   'pl-gen': async (d) => { const r = await api(`plans/${d.id}/generer`, 'POST'); toast(`Intervention #${r.intervention_id} créée`); render(); },
   'pl-gen-all': async () => { const r = await api('plans/generer-dus', 'POST'); toast(`${r.generees} intervention(s) générée(s)`); render(); },
