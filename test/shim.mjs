@@ -4,4 +4,5 @@ import fs from "node:fs";
 const db = new PGlite();
 await db.exec(fs.readFileSync(new URL("../schema.sql", import.meta.url), "utf8"));
 await db.exec(fs.readFileSync(new URL("../migration-v2.sql", import.meta.url), "utf8"));
+await db.exec(fs.readFileSync(new URL("../migration-v3.sql", import.meta.url), "utf8"));
 export const neon = () => ({ query: async (t, p) => (await db.query(t, p)).rows });

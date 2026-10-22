@@ -1,4 +1,4 @@
-# MARCEL — GMAO ITII Picardie
+# MARCEL — GMAO
 
 **M**aintenance des **A**teliers, **R**éparations, **C**ontrôles, **É**quipements et **L**ocaux.
 GMAO web (inspirée de DimoMaint MX) pour les équipements pédagogiques (lignes, cellules robots, outillage, matières, stocks) et les bâtiments (chaudière, mobilier…). Charte Promeo.

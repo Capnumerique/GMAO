@@ -1,5 +1,5 @@
 'use strict';
-/* MARCEL — GMAO ITII Picardie — interface (vanilla JS, sans dépendance) */
+/* MARCEL — GMAO — interface (vanilla JS, sans dépendance) */
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -170,13 +170,15 @@ async function loadRefs() {
 }
 const dom = (d) => (d === 'batiment' ? 'Bât' : 'Péda');
 const catOpts = () => S.cats.map((c) => [c.id, `${dom(c.domaine)} · ${c.nom}`]);
-const lieuOpts = () => S.lieux.map((l) => [l.id, `${dom(l.domaine)} · ${l.nom}`]);
+const sites = () => S.lieux.filter((l) => !l.parent_id);
+const espaces = (siteId) => S.lieux.filter((l) => String(l.parent_id) === String(siteId));
+const siteOpts = () => sites().map((l) => [l.id, l.nom]);
 const userOpts = () => S.dir.map((u) => [u.id, u.nom]);
 const eqOpts = async () => (await api('equipements')).map((e) => [e.id, `${e.code} · ${e.nom}`]);
 
 /* ---------- Filtres par vue ---------- */
 const DEFAULTS = {
-  eq: { domaine: '', statut: '', q: '' },
+  eq: { domaine: '', statut: '', site: '', q: '' },
   st: { domaine: '', type: '', alerte: '', q: '' },
   iv: { statut: 'ouvertes', type: '', priorite: '', domaine: '', mine: '', q: '' },
   pl: { domaine: '', q: '' },
@@ -187,7 +189,7 @@ const KEYS = { equipements: 'eq', stocks: 'st', interventions: 'iv', preventif: 
 /* ---------- Écrans d'authentification ---------- */
 function authScreen(title, intro, fields, submit, onSubmit) {
   $('#app').innerHTML = `<div class="authwrap"><div class="authcard"><img class="logo" src="/promeo.jpg" alt="UIMM Promeo — La Fabrique de l'Avenir">
-    <h1 style="margin-top:.25rem">${esc(title)}</h1><p class="small" style="text-align:center;margin-top:-.25rem"><b>${APP_NAME}</b> · GMAO ITII Picardie<br>${esc(SIGLE)}</p><p class="small">${esc(intro)}</p>
+    <h1 style="margin-top:.25rem">${esc(title)}</h1><p class="small" style="text-align:center;margin-top:-.25rem"><b>${APP_NAME}</b> · GMAO<br>${esc(SIGLE)}</p><p class="small">${esc(intro)}</p>
     <form id="af" novalidate>${fields.map((f) => fieldHtml(f, {})).join('')}<div id="aerr"></div><button class="btn" style="width:100%;margin-top:.5rem" type="submit">${esc(submit)}</button></form></div></div>`;
   $('#af').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -224,7 +226,7 @@ async function shell() {
   if (can('sandbox')) { try { sbs = await api('sandboxes'); } catch { /* ignore */ } if (S.sb && !sbs.some((x) => String(x.id) === String(S.sb))) { S.sb = null; store.set('marcel_sb', null); } }
   const sbSel = can('sandbox') ? `<select data-sbsel aria-label="Environnement"><option value="">Production</option>${sbs.filter((x) => x.actif).map((x) => `<option value="${x.id}" ${String(x.id) === String(S.sb) ? 'selected' : ''}>Bac : ${esc(x.nom)}</option>`).join('')}</select>` : '';
   const banner = S.sandbox ? `<div class="sbbanner" role="status"><b>Bac à sable : ${esc(S.sandbox.nom)}</b> — données fictives, sans effet sur la production.${S.sandbox.consignes || S.sandbox.description ? ' <button class="btn sm sec" data-act="consignes">Consignes</button>' : ''}</div>` : '';
-  $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><b>${APP_NAME}</b><em>GMAO · ITII Picardie</em></a><div class="sp"></div>
+  $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><b>${APP_NAME}</b><em>GMAO</em></a><div class="sp"></div>
     <div class="userbox">${sbSel}<button data-act="scan" class="scanbtn" aria-label="Scanner un QR code">Scanner</button><span class="who">${esc(S.user.prenom)} ${esc(S.user.nom)} · <span class="badge b-mag">${esc(L.role[S.user.role])}</span></span>
     <button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
     <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${esc(l)}</a>`).join('')}</nav><main id="view"></main></div>
@@ -301,14 +303,15 @@ async function vEquipements() {
   const f = F.eq; const rows = await api('equipements?' + qs(f));
   S.csv.eq = { cols: EQ_COLS, rows };
   view(`<div class="pagehead"><h1>Équipements</h1>${can('eq.w') ? '<button class="btn" data-act="eq-new">+ Nouvel équipement</button>' : ''}<button class="btn sec" data-act="csv" data-n="eq">Export CSV</button></div>
-   <div class="filters">${seg('eq', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${sel('eq', 'statut', L.statutEq, 'Tous statuts')}${search('eq')}<span class="small">${rows.length} équipement(s)</span></div>
+   <div class="filters">${seg('eq', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${sel('eq', 'statut', L.statutEq, 'Tous statuts')}${sel('eq', 'site', siteOpts(), 'Tous sites')}${search('eq')}<span class="small">${rows.length} équipement(s)</span></div>
    ${table(EQ_COLS, rows, (r) => `data-act="eq-open" data-id="${r.id}"`)}`);
 }
 function eqFields() {
   return [
     { k: 'nom', label: 'Nom', req: true }, { k: 'code', label: 'Code', hint: 'Laisser vide pour une génération automatique (PED-… / BAT-…)' },
     { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) },
-    { k: 'categorie_id', label: 'Catégorie', type: 'select', options: catOpts() }, { k: 'lieu_id', label: 'Lieu', type: 'select', options: lieuOpts() },
+    { k: 'categorie_id', label: 'Catégorie', type: 'select', options: catOpts() }, { k: 'site_id', label: 'Site', type: 'select', req: true, options: [...siteOpts(), ['__new', '➕ Autre site (saisir)…']] }, { k: 'site_nouveau', label: 'Nom du nouveau site' },
+    { k: 'lieu_id', label: 'Espace (atelier, plateforme…)', type: 'select', options: [] }, { k: 'espace_nouveau', label: 'Nom du nouvel espace', hint: 'Saisir un nom pour créer l’espace dans ce site' },
     { k: 'statut', label: 'Statut', type: 'select', req: true, def: 'en_service', options: entries(L.statutEq) },
     { k: 'criticite', label: 'Criticité', type: 'select', req: true, def: 'normale', options: entries(L.criticite) },
     { k: 'marque', label: 'Marque' }, { k: 'modele', label: 'Modèle' }, { k: 'numero_serie', label: 'N° de série' },
@@ -331,8 +334,33 @@ async function eqOpen(id) {
 }
 async function eqForm(id) {
   const cur = id ? await api('equipements/' + id) : {};
-  formModal({ title: id ? 'Modifier l’équipement' : 'Nouvel équipement', fields: eqFields(), values: cur,
-    onSubmit: async (d) => { if (id) await api('equipements/' + id, 'PUT', d); else await api('equipements', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+  const lieu = S.lieux.find((l) => l.id === cur.lieu_id);
+  const values = { ...cur, site_id: lieu ? (lieu.parent_id || lieu.id) : '', lieu_id: lieu && lieu.parent_id ? lieu.id : '' };
+  formModal({ title: id ? 'Modifier l’équipement' : 'Nouvel équipement', fields: eqFields(), values,
+    onSubmit: async (d) => {
+      let site = d.site_id;
+      if (site === '__new') {
+        if (!d.site_nouveau.trim()) throw new Error('Saisissez le nom du nouveau site');
+        site = (await api('lieux', 'POST', { nom: d.site_nouveau.trim() })).id;
+      }
+      let lieuId = d.lieu_id;
+      if (d.espace_nouveau.trim()) lieuId = (await api('lieux', 'POST', { nom: d.espace_nouveau.trim(), parent_id: site })).id;
+      else if (!lieuId) lieuId = site;
+      const body = { ...d, lieu_id: lieuId }; delete body.site_id; delete body.site_nouveau; delete body.espace_nouveau;
+      if (id) await api('equipements/' + id, 'PUT', body); else await api('equipements', 'POST', body);
+      await loadRefs(); closeModal(); toast('Enregistré'); render();
+    } });
+  const siteEl = $('#f_site_id'), espEl = $('#f_lieu_id'), newSite = $('#f_site_nouveau').closest('.field');
+  const refresh = () => {
+    const isNew = siteEl.value === '__new';
+    newSite.classList.toggle('hidden', !isNew);
+    const list = isNew ? [] : espaces(siteEl.value);
+    const keep = espEl.value;
+    espEl.innerHTML = `<option value="">— (directement dans le site)</option>${list.map((l) => `<option value="${l.id}">${esc(l.nom)}</option>`).join('')}`;
+    if (list.some((l) => String(l.id) === String(keep))) espEl.value = keep;
+  };
+  siteEl.addEventListener('change', refresh);
+  const keepEsp = values.lieu_id; refresh(); if (keepEsp) espEl.value = String(keepEsp);
 }
 
 /* ---------- Stocks ---------- */
@@ -441,21 +469,21 @@ async function plForm(id, eqId) {
 /* ---------- Référentiels ---------- */
 async function vReferentiels() {
   await loadRefs();
-  const lc = [{ label: 'Lieu', k: 'nom' }, { label: 'Domaine', h: (r) => badge('domaine', r.domaine) }, { label: 'Rattaché à', k: 'parent' }, { label: 'Notes', k: 'notes' },
+  const lc = [{ label: 'Site / espace', h: (r) => (r.parent_id ? `<span class="small">${esc(r.parent)} ›</span> ${esc(r.nom)}` : `<b>${esc(r.nom)}</b> <span class="badge b-mag">Site</span>`) }, { label: 'Notes', k: 'notes' },
     ...(can('ref.w') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="ref-edit" data-t="lieux" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="lieux" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
   const cc = [{ label: 'Catégorie', k: 'nom' }, { label: 'Domaine', h: (r) => badge('domaine', r.domaine) },
     ...(can('ref.w') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="ref-edit" data-t="categories" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="categories" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
   view(`<div class="pagehead"><h1>Lieux & catégories</h1></div><div class="grid2">
-   <div><div class="pagehead"><h2 style="flex:1;margin:0">Lieux</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="lieux">+ Lieu</button>' : ''}</div>${table(lc, S.lieux)}</div>
+   <div><div class="pagehead"><h2 style="flex:1;margin:0">Sites & espaces</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="lieux">+ Site / espace</button>' : ''}</div>${table(lc, S.lieux)}</div>
    <div><div class="pagehead"><h2 style="flex:1;margin:0">Catégories</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="categories">+ Catégorie</button>' : ''}</div>${table(cc, S.cats)}</div></div>`);
 }
 function refForm(t, id) {
   const cur = id ? (t === 'lieux' ? S.lieux : S.cats).find((x) => x.id === Number(id)) || {} : {};
   const fields = t === 'lieux'
-    ? [{ k: 'nom', label: 'Nom', req: true }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) },
-      { k: 'parent_id', label: 'Rattaché à', type: 'select', options: lieuOpts().filter(([v]) => String(v) !== String(id)) }, { k: 'notes', label: 'Notes', type: 'textarea', full: true }]
+    ? [{ k: 'nom', label: 'Nom', req: true }, { k: 'parent_id', label: 'Site de rattachement', type: 'select', options: siteOpts().filter(([v]) => String(v) !== String(id)), hint: 'Vide = c’est un site (Beauvais, Amiens…). Renseigné = c’est un espace de ce site.' },
+      { k: 'notes', label: 'Notes', type: 'textarea', full: true }]
     : [{ k: 'nom', label: 'Nom', req: true }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) }];
-  formModal({ title: (id ? 'Modifier ' : 'Ajouter ') + (t === 'lieux' ? 'un lieu' : 'une catégorie'), fields, values: cur,
+  formModal({ title: (id ? 'Modifier ' : 'Ajouter ') + (t === 'lieux' ? 'un site / espace' : 'une catégorie'), fields, values: cur,
     onSubmit: async (d) => { if (id) await api(`${t}/${id}`, 'PUT', d); else await api(t, 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 

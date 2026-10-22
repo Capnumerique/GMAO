@@ -1,7 +1,7 @@
 {
   "name": "marcel-gmao",
   "version": "1.0.0",
-  "description": "MARCEL — GMAO ITII Picardie (Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux)",
+  "description": "MARCEL — GMAO (Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux)",
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node test/run.mjs",

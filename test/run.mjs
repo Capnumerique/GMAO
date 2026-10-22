@@ -167,6 +167,23 @@ r = await call("POST", "/api/auth/login", { email: "app1@t.fr", password: "new-p
 r = await call("GET", "/api/equipements", null, adm); ck("prod toujours intacte", r.j.length === 2);
 r = await call("DELETE", `/api/sandboxes/${sbc}`, null, adm); ck("suppression clone", r.s === 200);
 
+// --- sites & espaces
+r = await call("GET", "/api/lieux", null, adm); const sitesL = r.j.filter((l) => l.est_site);
+ck("5 sites seedés", ["Beauvais", "Compiègne", "Saint-Quentin", "Amiens", "Senlis"].every((n) => sitesL.some((s) => s.nom === n)), sitesL.map((s) => s.nom));
+const beauvais = sitesL.find((s) => s.nom === "Beauvais"), amiens = sitesL.find((s) => s.nom === "Amiens");
+r = await call("POST", "/api/lieux", { nom: "CapFactory", parent_id: beauvais.id }, pil.c); ck("espace sans domaine", r.s === 201 && r.j.parent === "Beauvais", r.j); const esp = r.j.id;
+r = await call("POST", "/api/lieux", { nom: "capfactory", parent_id: beauvais.id }, pil.c); ck("doublon espace refusé", r.s === 409);
+r = await call("POST", "/api/lieux", { nom: "CapFactory", parent_id: amiens.id }, pil.c); ck("même nom autre site ok", r.s === 201);
+r = await call("POST", "/api/lieux", { nom: "Nouveau site" }, pil.c); ck("nouveau site", r.s === 201 && r.j.est_site === true, r.j);
+r = await call("POST", "/api/equipements", { nom: "Presse", domaine: "pedagogique", lieu_id: esp }, pil.c); ck("équipement dans espace", r.s === 201 && r.j.lieu === "Beauvais › CapFactory" && r.j.site === "Beauvais", r.j); const eqSite = r.j.id;
+r = await call("POST", "/api/equipements", { nom: "Chaudière 2", domaine: "batiment", lieu_id: amiens.id }, pil.c); ck("équipement directement dans un site", r.s === 201 && r.j.lieu === "Amiens", r.j);
+r = await call("GET", "/api/equipements?site=" + beauvais.id, null, pil.c); ck("filtre site", r.j.length === 1 && r.j[0].id === eqSite, r.j.map((e) => e.nom));
+r = await call("GET", "/api/lieux", null, gs.c); ck("sites visibles en périmètre restreint", r.s === 200 && r.j.some((l) => l.nom === "Beauvais"));
+r = await call("DELETE", "/api/lieux/" + beauvais.id, null, adm); ck("site avec espaces non supprimable", r.s === 409, r.j);
+r = await call("DELETE", "/api/equipements/" + eqSite, null, adm);
+r = await call("DELETE", "/api/lieux/" + esp, null, adm); ck("espace supprimable", r.s === 200);
+for (const e of (await call("GET", "/api/equipements?q=Chaudi%C3%A8re%202", null, adm)).j) await call("DELETE", "/api/equipements/" + e.id, null, adm);
+
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
 r = await call("DELETE", "/api/equipements/" + eqB, null, adm); ck("admin delete", r.s === 200);

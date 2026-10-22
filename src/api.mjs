@@ -42,8 +42,8 @@ const SANDBOX_CAPS = ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "del"];
 const RES = {
   equipements: {
     table: "equipements", alias: "e", key: "eq", sb: true,
-    select: `SELECT e.*, c.nom AS categorie, l.nom AS lieu, ${NAME("u")} AS responsable`,
-    from: `FROM equipements e LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN users u ON u.id=e.responsable_id`,
+    select: `SELECT e.*, c.nom AS categorie, COALESCE(pl.nom || ' › ' || l.nom, l.nom) AS lieu, COALESCE(pl.nom, l.nom) AS site, ${NAME("u")} AS responsable`,
+    from: `FROM equipements e LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id LEFT JOIN users u ON u.id=e.responsable_id`,
     fields: { code: "text", nom: "text", domaine: "text", categorie_id: "int", lieu_id: "int", marque: "text", modele: "text", numero_serie: "text", date_mise_service: "date", statut: "text", criticite: "text", responsable_id: "int", notes: "text" },
     required: ["nom", "domaine"],
     filters: { domaine: "e.domaine", statut: "e.statut", categorie_id: "e.categorie_id", lieu_id: "e.lieu_id", criticite: "e.criticite" },
@@ -82,9 +82,9 @@ const RES = {
   },
   lieux: {
     table: "lieux", alias: "l", key: "ref",
-    select: `SELECT l.*, p.nom AS parent`, from: `FROM lieux l LEFT JOIN lieux p ON p.id=l.parent_id`,
-    fields: { nom: "text", domaine: "text", parent_id: "int", notes: "text" }, required: ["nom", "domaine"],
-    filters: { domaine: "l.domaine" }, search: ["l.nom"], order: "l.domaine, l.nom", write: "ref.w", del: "del", domcol: "l.domaine",
+    select: `SELECT l.*, p.nom AS parent, (l.parent_id IS NULL) AS est_site`, from: `FROM lieux l LEFT JOIN lieux p ON p.id=l.parent_id`,
+    fields: { nom: "text", domaine: "text", parent_id: "int", notes: "text" }, required: ["nom"],
+    filters: { domaine: "l.domaine" }, search: ["l.nom"], order: "COALESCE(p.nom, l.nom), (l.parent_id IS NOT NULL), l.nom", write: "ref.w", del: "del", domcol: "l.domaine", domNull: "l.domaine IS NULL",
   },
   categories: {
     table: "categories", alias: "c", key: "ref",
@@ -224,7 +224,7 @@ async function deployContenu(sbId, c) {
   const lookup = async (cache, table, nom, dom) => {
     if (!nom) return null;
     const k = dom + "|" + nom;
-    if (!(k in cache)) cache[k] = (await q(`SELECT id FROM ${table} WHERE nom=$1 AND domaine=$2 LIMIT 1`, [nom, dom]))[0]?.id ?? null;
+    if (!(k in cache)) cache[k] = (await q(table === "lieux" ? "SELECT id FROM lieux WHERE lower(nom)=lower($1) ORDER BY parent_id NULLS LAST LIMIT 1" : "SELECT id FROM categories WHERE nom=$1 AND domaine=$2 LIMIT 1", table === "lieux" ? [nom] : [nom, dom]))[0]?.id ?? null;
     return cache[k];
   };
   for (const e of lim(c.equipements)) {
@@ -648,6 +648,7 @@ async function handle(req, segs, url) {
       if (url.searchParams.get("ouvertes") === "1") where.push("i.statut IN ('demandee','planifiee','en_cours')");
       if (url.searchParams.get("mine") === "1") { params.push(me.id); where.push(`(i.assigne_id=$${params.length} OR i.demandeur_id=$${params.length})`); }
     }
+    if (a === "equipements" && url.searchParams.get("site")) { params.push(url.searchParams.get("site")); where.push(`(l.id=$${params.length} OR l.parent_id=$${params.length})`); }
     if (a === "stocks" && url.searchParams.get("alerte") === "1") where.push("(s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte)");
     return json(await q(`${d.select} ${d.from} ${whereOf(ctx, a, where)} ORDER BY ${d.order} LIMIT 2000`, params));
   }
@@ -669,7 +670,7 @@ async function handle(req, segs, url) {
     }
     const { cols, vals } = coerce(d, body, false);
     const gi = (f) => vals[cols.indexOf(f)];
-    if (d.fields.domaine && cols.indexOf("domaine") < 0 && ctx.me.perimetre !== "tous") { cols.push("domaine"); vals.push(ctx.me.perimetre); }
+    if (d.fields.domaine && d.required.includes("domaine") && cols.indexOf("domaine") < 0 && ctx.me.perimetre !== "tous") { cols.push("domaine"); vals.push(ctx.me.perimetre); }
     if (d.fields.domaine) checkDomain(ctx, gi("domaine"));
     if (a === "interventions" || a === "plans") await checkEquip(gi("equipement_id"));
     if (a === "equipements") {
@@ -722,6 +723,7 @@ async function handle(req, segs, url) {
     need(ctx, d.del);
     const id = idOf(b);
     if (!(await getOne(ctx, a, id))) fail(404, "Introuvable");
+    if (a === "lieux" && (await q("SELECT 1 FROM lieux WHERE parent_id=$1 LIMIT 1", [id])).length) fail(409, "Ce site contient des espaces : supprimez-les d'abord");
     await q(`DELETE FROM ${d.table} WHERE id=$1`, [id]);
     await log(ctx, "delete", a, id);
     return json({ ok: true });
