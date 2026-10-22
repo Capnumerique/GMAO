@@ -42,7 +42,9 @@ r = await call("GET", "/api/auth/me", null, adm); ck("me caps admin", r.j.caps.i
 
 // --- comptes
 const pil = await mk(adm, "pil@t.fr", "pilote");
-const tec = await mk(adm, "tec@t.fr", "technicien");
+const tec = await mk(adm, "tec@t.fr", "technicien", { perimetre: "tous" });
+const resp = await mk(adm, "resp@t.fr", "responsable");
+const fo2 = await mk(adm, "fo2@t.fr", "formateur");
 const usr = await mk(adm, "usr@t.fr", "utilisateur");
 const lec = await mk(adm, "lec@t.fr", "lecteur");
 const pre = await mk(adm, "pre@t.fr", "prestataire");
@@ -55,7 +57,11 @@ r = await call("POST", "/api/lieux", { nom: "Atelier A", domaine: "pedagogique" 
 r = await call("POST", "/api/equipements", { nom: "Cellule robot", domaine: "pedagogique", lieu_id: String(lieu), criticite: "haute" }, pil.c); ck("equip ped", r.s === 201 && /^PED-/.test(r.j.code), r.j); const eq = r.j.id; const eqCode = r.j.code;
 r = await call("POST", "/api/equipements", { nom: "Chaudière", domaine: "batiment" }, pil.c); ck("equip bat", r.s === 201 && /^BAT-/.test(r.j.code), r.j); const eqB = r.j.id;
 r = await call("POST", "/api/equipements", { nom: "X", domaine: "pedagogique" }, usr.c); ck("user no equip", r.s === 403);
-r = await call("POST", "/api/equipements", { nom: "X", domaine: "pedagogique" }, tec.c); ck("technicien no equip", r.s === 403);
+r = await call("POST", "/api/equipements", { nom: "X", domaine: "pedagogique" }, tec.c); ck("technicien hors pédagogie", r.s === 403);
+r = await call("GET", "/api/equipements", null, tec.c); ck("technicien voit seulement le bâtiment (périmètre imposé)", r.j.length === 1 && r.j[0].domaine === "batiment", r.j);
+r = await call("POST", "/api/equipements", { nom: "Ascenseur", domaine: "batiment" }, tec.c); ck("technicien crée un équipement bâtiment", r.s === 201, r.j); const eqT = r.j.id;
+r = await call("DELETE", "/api/equipements/" + eqT, null, tec.c); ck("technicien ne supprime pas", r.s === 403);
+r = await call("DELETE", "/api/equipements/" + eqT, null, adm);
 r = await call("POST", "/api/equipements", { nom: "Y", domaine: "nimporte" }, pil.c); ck("bad enum", r.s === 400);
 r = await call("POST", "/api/stocks", { reference: "R1", designation: "Courroie", quantite: "10", seuil_alerte: "3", domaine: "pedagogique" }, pil.c); ck("stock", r.s === 201, r.j); const stk = r.j.id;
 
@@ -70,7 +76,7 @@ r = await call("GET", "/api/dashboard", null, gs.c); ck("dashboard perimetre", r
 
 // interventions & rôles
 r = await call("POST", "/api/interventions", { titre: "Bras bloqué", equipement_id: String(eq), priorite: "haute", statut: "terminee", assigne_id: pre.id }, usr.c); ck("demande utilisateur", r.s === 201 && r.j.statut === "demandee" && r.j.assigne_id === null && r.j.type === "curatif", r.j); const iv = r.j.id;
-r = await call("POST", "/api/interventions", { titre: "Planifiée", equipement_id: String(eq), assigne_id: pre.id, statut: "planifiee" }, tec.c); ck("technicien crée", r.s === 201, r.j); const iv2 = r.j.id;
+r = await call("POST", "/api/interventions", { titre: "Planifiée", equipement_id: String(eq), assigne_id: pre.id, statut: "planifiee" }, pil.c); ck("pilote crée", r.s === 201, r.j); const iv2 = r.j.id;
 r = await call("GET", "/api/interventions", null, pre.c); ck("prestataire voit assignées", r.j.length === 1 && r.j[0].id === iv2, r.j);
 r = await call("GET", "/api/interventions/" + iv, null, pre.c); ck("prestataire 404 autre", r.s === 404);
 r = await call("GET", "/api/stocks", null, pre.c); ck("prestataire pas de stocks", r.s === 403);
@@ -86,9 +92,9 @@ r = await call("GET", "/api/users", null, pil.c); ck("pilote pas users", r.s ===
 r = await call("DELETE", "/api/interventions/" + iv, null, pil.c); ck("pilote no delete", r.s === 403);
 r = await call("POST", `/api/interventions/${iv}/commentaires`, { texte: "ok" }, usr.c); ck("commentaire demandeur", r.s === 201);
 r = await call("POST", `/api/interventions/${iv2}/commentaires`, { texte: "x" }, usr.c); ck("utilisateur commente seulement les siennes", r.s === 403);
-r = await call("POST", `/api/stocks/${stk}/mouvement`, { delta: -4 }, tec.c); ck("technicien mouvement", r.s === 200 && Number(r.j.quantite) === 6, r.j);
-r = await call("POST", `/api/stocks/${stk}/mouvement`, { delta: -100 }, tec.c); ck("stock insuffisant", r.s === 409);
-r = await call("POST", `/api/interventions/${iv}/pieces`, { stock_id: stk, quantite: 4 }, tec.c); ck("pièces", r.s === 201, r.j);
+r = await call("POST", `/api/stocks/${stk}/mouvement`, { delta: -4 }, pil.c); ck("mouvement", r.s === 200 && Number(r.j.quantite) === 6, r.j);
+r = await call("POST", `/api/stocks/${stk}/mouvement`, { delta: -100 }, pil.c); ck("stock insuffisant", r.s === 409);
+r = await call("POST", `/api/interventions/${iv}/pieces`, { stock_id: stk, quantite: 4 }, pil.c); ck("pièces", r.s === 201, r.j);
 r = await call("GET", `/api/interventions/${iv}/detail`, null, usr.c); ck("détail", r.j.commentaires.length === 1 && r.j.pieces.length === 1, r.j);
 
 // QR
@@ -233,6 +239,43 @@ r = await call("GET", "/api/journal", null, adm); ck("journal trace le valideur"
 // commentaires directs
 r = await call("POST", "/api/stocks", { reference: "ZZ", designation: "Z", quantite: "1", domaine: "pedagogique" }, pil.c);
 r = await call("POST", "/api/stocks/" + r.j.id + "/mouvement", { delta: 1 }, ap1); ck("mouvement de stock proposé", r.s === 202);
+
+// --- Responsable Opérations, formateurs et sections
+r = await call("GET", "/api/auth/me", null, resp.c); ck("me responsable", r.j.caps.includes("staff") && r.j.manage.includes("technicien") && !r.j.manage.includes("admin"), r.j);
+r = await call("GET", "/api/equipements", null, resp.c); ck("responsable limité au bâtiment", r.j.every((e) => e.domaine === "batiment"), r.j.map((e) => e.domaine));
+r = await call("POST", "/api/equipements", { nom: "Chaudière A", domaine: "batiment" }, resp.c); ck("responsable crée bâtiment", r.s === 201); const eqR = r.j.id;
+r = await call("POST", "/api/equipements", { nom: "Presse P", domaine: "pedagogique" }, resp.c); ck("responsable hors pédagogie", r.s === 403);
+r = await call("DELETE", "/api/equipements/" + eqR, null, resp.c); ck("responsable supprime (bâtiment)", r.s === 200);
+r = await call("POST", "/api/users", { email: "tec2@t.fr", nom: "T2", role: "technicien", password: "temporary-pw-1" }, resp.c); ck("responsable crée un technicien", r.s === 201, r.j); const tec2 = r.j.id;
+r = await call("POST", "/api/users", { email: "adm2@t.fr", nom: "A2", role: "admin", password: "temporary-pw-1" }, resp.c); ck("responsable ne crée pas d'admin", r.s === 400);
+r = await call("POST", "/api/users", { email: "f3@t.fr", nom: "F3", role: "formateur", password: "temporary-pw-1" }, resp.c); ck("responsable ne crée pas de formateur", r.s === 400);
+r = await call("GET", "/api/users", null, resp.c); ck("responsable ne voit que son équipe", r.j.every((u) => ["technicien", "prestataire", "utilisateur", "lecteur"].includes(u.role)) && r.j.some((u) => u.id === tec2) && r.j.every((u) => u.perimetre === "batiment" || u.role === "lecteur" || u.role === "utilisateur" || u.role === "prestataire"), r.j.map((u) => u.role + ":" + u.perimetre));
+r = await call("PUT", "/api/users/" + fo.id, { actif: false }, resp.c); ck("responsable ne touche pas aux formateurs", r.s === 404);
+r = await call("GET", "/api/users", null, adm); ck("périmètre imposé affiché (technicien=batiment, formateur=pedagogique)", r.j.find((u) => u.id === tec.id).perimetre === "batiment" && r.j.find((u) => u.id === fo.id).perimetre === "pedagogique");
+r = await call("GET", "/api/sandboxes", null, resp.c); ck("responsable pas de bacs à sable", r.s === 403);
+r = await call("GET", "/api/equipements", null, fo.c); ck("formateur jamais sur le bâtiment", r.j.every((e) => e.domaine === "pedagogique"));
+r = await call("POST", "/api/equipements", { nom: "Chaufferie", domaine: "batiment" }, fo.c); ck("formateur ne crée pas de bâtiment", r.s === 403);
+// sections : formateur référent unique
+r = await call("GET", "/api/sections", null, fo.c); ck("sections du formateur", r.j.length === 1 && r.j[0].nom === "BTS ATI 1" && r.j[0].apprentis === 3, r.j);
+r = await call("POST", "/api/users/apprenants", { section: "BTS ATI 1", lignes: [{ nom: "Intrus", prenom: "Z" }] }, fo2.c); ck("section d'un autre formateur refusée", r.s === 403, r.j);
+r = await call("POST", "/api/users/apprenants", { section: "BTS ATI 2", lignes: [{ nom: "Autre", prenom: "Zoé" }] }, fo2.c); ck("fo2 crée sa section", r.s === 201); const ap2c = r.j.crees[0];
+r = await call("GET", "/api/users", null, fo2.c); ck("fo2 ne voit que sa section", r.j.length === 1 && r.j[0].section === "BTS ATI 2", r.j.map((u) => u.section));
+const ap2 = await loginAp(ap2c);
+r = await call("GET", "/api/equipements", null, ap2); const eqP = r.j.find((e) => e.domaine === "pedagogique");
+r = await call("PUT", "/api/equipements/" + eqP.id, { notes: "vu par l'apprenti de BTS ATI 2" }, ap2); const propFo2 = r.j.id; ck("proposition de la section 2", r.s === 202);
+r = await call("GET", "/api/propositions?statut=en_attente", null, fo.c); ck("fo ne voit pas la section d'un autre", !r.j.some((p) => p.id === propFo2), r.j.map((p) => p.id));
+r = await call("POST", `/api/propositions/${propFo2}/valider`, null, fo.c); ck("fo ne valide pas la section d'un autre", r.s === 403, r.j);
+r = await call("GET", "/api/propositions?statut=en_attente", null, adm); ck("admin voit tout", r.j.some((p) => p.id === propFo2));
+r = await call("GET", "/api/dashboard", null, fo2.c); ck("KPI limité à sa section", r.j.kpi.propositions === 1, r.j.kpi);
+r = await call("POST", `/api/propositions/${propFo2}/valider`, null, fo2.c); ck("référent valide", r.s === 200, r.j);
+r = await call("PUT", "/api/sections/" + (await call("GET", "/api/sections", null, adm)).j.find((s) => s.nom === "BTS ATI 2").id, { formateur_id: fo2.id }, fo2.c); ck("formateur ne réaffecte pas", r.s === 403);
+const secs = (await call("GET", "/api/sections", null, adm)).j; const sec1 = secs.find((s) => s.nom === "BTS ATI 1");
+r = await call("PUT", "/api/sections/" + sec1.id, { formateur_id: tec.id }, adm); ck("référent doit être formateur", r.s === 400);
+r = await call("PUT", "/api/sections/" + sec1.id, { formateur_id: fo2.id }, adm); ck("admin réaffecte le référent (absence)", r.s === 200);
+r = await call("POST", "/api/equipements", { nom: "Banc 2", domaine: "pedagogique" }, ap1); const propNew = r.j.id;
+r = await call("POST", `/api/propositions/${propNew}/valider`, null, fo.c); ck("ancien référent ne valide plus", r.s === 403);
+r = await call("POST", `/api/propositions/${propNew}/valider`, null, fo2.c); ck("nouveau référent valide", r.s === 200);
+r = await call("POST", `/api/propositions/${(await call("POST", "/api/equipements", { nom: "Banc 3", domaine: "pedagogique" }, ap1)).j.id}/valider`, null, adm); ck("admin valide en l'absence du formateur", r.s === 200);
 
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);

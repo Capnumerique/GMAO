@@ -35,7 +35,7 @@ const L = {
   priorite: { basse: 'Basse', normale: 'Normale', haute: 'Haute', urgente: 'Urgente' },
   statutIn: { demandee: 'Demandée', planifiee: 'Planifiée', en_cours: 'En cours', terminee: 'Terminée', annulee: 'Annulée' },
   stockType: { piece: 'Pièce détachée', matiere: 'Matière première', consommable: 'Consommable', outillage: 'Outillage' },
-  role: { admin: 'Administrateur', pilote: 'Pilote', technicien: 'Technicien', formateur: 'Formateur', apprenant: 'Apprenti', utilisateur: 'Utilisateur', lecteur: 'Lecteur', prestataire: 'Prestataire' },
+  role: { admin: 'Administrateur', pilote: 'Pilote', technicien: 'Technicien', responsable: 'Responsable Opérations', formateur: 'Formateur', apprenant: 'Apprenti', utilisateur: 'Utilisateur', lecteur: 'Lecteur', prestataire: 'Prestataire' },
   perimetre: { tous: 'Tout le site', pedagogique: 'Pédagogique', batiment: 'Bâtiment' },
 };
 const BADGE = {
@@ -83,6 +83,7 @@ function fieldHtml(f, values) {
     const t = f.type || 'text';
     input = `<input id="${id}" name="${f.k}" type="${t}" value="${esc(t === 'date' ? dval(v) : v)}" ${f.req ? 'required' : ''} ${t === 'number' ? 'step="any"' : ''} ${f.ph ? `placeholder="${esc(f.ph)}"` : ''} ${t === 'password' ? 'autocomplete="new-password"' : ''}>`;
   }
+  if (f.list && f.list.length) input = input.replace('>', ` list="dl-${id}">`) + `<datalist id="dl-${id}">${f.list.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>`;
   return `<div class="${cls}">${lab}${input}${f.hint ? `<span class="small">${esc(f.hint)}</span>` : ''}</div>`;
 }
 
@@ -219,7 +220,7 @@ const NAV = [
   ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
   ['referentiels', 'Sites & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
   ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Bacs à sable', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
-  ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants'), 'Administration'], ['journal', 'Journal', () => can('journal')],
+  ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants'), 'Administration'], ['journal', 'Journal', () => can('journal')],
 ];
 const isAppPrenti = () => S.user && S.user.role === 'apprenant' && !S.sandbox;
 const allowed = (name) => { const n = NAV.find((x) => x[0] === name); return !!n && n[2](); };
@@ -240,7 +241,7 @@ async function shell() {
 
 /* ---------- Routeur ---------- */
 let current = 'dashboard';
-const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, journal: vJournal };
+const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
 async function render() {
   document.querySelectorAll('nav.side a').forEach((a) => a.classList.toggle('on', a.dataset.nav === current));
   const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
@@ -525,7 +526,7 @@ function quickForm() {
   const secs = [...new Set((S.users || []).map((u) => u.section).filter(Boolean))];
   formModal({ title: 'Créer des apprentis', submit: 'Créer les comptes',
     note: 'Un identifiant (prénom.nom) et un mot de passe temporaire sont générés pour chaque apprenti. Ils seront affichés une seule fois.',
-    fields: [{ k: 'section', label: 'Section / promotion (ex. BTS ATI 1, ITII GI FA28)', req: true, full: true }, { k: 'sandbox_id', label: 'Espace de travail', type: 'select', options: sbOpts, full: true, hint: 'Vide = parc réel avec validation du formateur. Sinon : bac à sable choisi.' },
+    fields: [{ k: 'section', label: 'Section / promotion (ex. BTS ATI 1, ITII GI FA28)', req: true, full: true, list: secs }, { k: 'sandbox_id', label: 'Espace de travail', type: 'select', options: sbOpts, full: true, hint: 'Vide = parc réel avec validation du formateur. Sinon : bac à sable choisi.' },
       { k: 'liste', label: 'Un apprenti par ligne : Nom;Prénom', type: 'textarea', req: true, full: true, hint: 'Séparateur « ; » ou tabulation (collage depuis Excel). Sans séparateur, le premier mot est le nom.' },
       { k: 'expire_le', label: 'Expiration des comptes', type: 'date', hint: 'Facultatif' }],
     onSubmit: async (d) => {
@@ -546,31 +547,54 @@ function showCredentials(rows) {
 
 /* ---------- Utilisateurs ---------- */
 const ROLE_HELP = {
-  admin: 'tout, y compris comptes, suppressions et journal', pilote: 'crée et modifie équipements, stocks, plans, interventions et référentiels', technicien: 'traite les interventions et les stocks',
-  formateur: 'comme pilote sur son périmètre, plus bacs à sable, scénarios et comptes apprentis', apprenant: 'apprenti : travaille dans son bac à sable, ou sur le parc réel avec validation du formateur avant toute modification', utilisateur: 'consulte, déclare des demandes et commente les siennes',
-  lecteur: 'consultation seule, journal inclus', prestataire: 'voit et clôture uniquement les interventions qui lui sont assignées',
+  admin: 'tout : comptes, sections, suppressions, journal, validation en l’absence du formateur',
+  responsable: 'administrateur côté bâtiment : gère le parc bâtiment, les comptes techniciens / prestataires / utilisateurs, supprime',
+  technicien: 'équivalent du formateur côté bâtiment : crée et modifie équipements, stocks, plans et interventions du bâtiment (sans suppression)',
+  pilote: 'ancien profil généraliste (crée et modifie sans supprimer) — à remplacer par Technicien ou Formateur',
+  formateur: 'pédagogie uniquement : valide les modifications des apprentis de sa section, bacs à sable, scénarios, comptes apprentis',
+  apprenant: 'apprenti : travaille dans son bac à sable, ou sur le parc pédagogique réel avec validation du formateur de sa section',
+  utilisateur: 'consultation et signalement de pannes', lecteur: 'consultation seule, journal inclus', prestataire: 'voit et clôture uniquement les interventions qui lui sont assignées',
 };
 async function vUsers() {
-  const [rows, sbs] = await Promise.all([api('users'), can('apprenants') ? api('sandboxes') : Promise.resolve([]), loadRefs()]);
-  S.users = rows; S.sbList = sbs;
+  const [rows, sbs, secs] = await Promise.all([api('users'), can('apprenants') ? api('sandboxes') : Promise.resolve([]), can('users') || can('apprenants') ? api('sections') : Promise.resolve([]), loadRefs()]);
+  S.users = rows; S.sbList = sbs; S.sections = secs;
   const sbName = (id) => (sbs.find((x) => x.id === id) || {}).nom;
   const cols = [{ label: 'Nom', h: (r) => `<b>${esc(r.prenom)} ${esc(r.nom)}</b>` }, { label: 'Email', k: 'email' }, { label: 'Rôle', h: (r) => `<span class="badge b-mag">${esc(L.role[r.role])}</span>` },
-    { label: 'Section', k: 'section' }, { label: 'Périmètre', h: (r) => (r.role === 'apprenant' ? esc(sbName(r.sandbox_id) || 'Parc réel (avec validation)') : esc(L.perimetre[r.perimetre] || r.perimetre)) },
+    { label: 'Section', k: 'section' }, { label: 'Périmètre', h: (r) => (r.role === 'apprenant' ? esc(sbName(r.sandbox_id) || 'Parc pédagogique (avec validation)') : esc(L.perimetre[r.perimetre] || r.perimetre)) },
     { label: 'Statut', h: (r) => (r.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Désactivé</span>') + (r.verrouille ? ' <span class="badge b-warn">Verrouillé</span>' : '') + (r.must_change_password ? ' <span class="badge">Mot de passe temporaire</span>' : '') + (r.expire_le ? ` <span class="badge">Expire le ${fmtDate(r.expire_le)}</span>` : '') },
     { label: 'Dernière connexion', h: (r) => fmtDT(r.last_login) },
     { label: '', h: (r) => `<button class="btn sec sm" data-act="us-edit" data-id="${r.id}">Modifier</button>${r.id !== S.user.id ? ` <button class="btn dng sm" data-act="us-del" data-id="${r.id}">Suppr.</button>` : ''}` }];
-  view(`<div class="pagehead"><h1>${can('users') ? 'Utilisateurs' : 'Mes apprentis'}</h1>${can('apprenants') ? '<button class="btn sec" data-act="us-quick">+ Créer des apprentis</button>' : ''}<button class="btn" data-act="us-new">+ ${can('users') ? 'Nouvel utilisateur' : 'Nouvel apprenti'}</button></div>
+  view(`<div class="pagehead"><h1>${can('users') ? 'Utilisateurs' : can('staff') ? 'Mon équipe bâtiment' : 'Mes apprentis'}</h1>${can('apprenants') ? '<button class="btn sec" data-act="us-quick">+ Créer des apprentis</button>' : ''}<button class="btn" data-act="us-new">+ ${can('users') || can('staff') ? 'Nouvel utilisateur' : 'Nouvel apprenti'}</button></div>
    ${can('users') ? `<div class="card" style="margin-bottom:1rem"><b>Profils.</b><ul class="rolehelp">${Object.entries(ROLE_HELP).map(([r, h]) => `<li><span class="badge b-mag">${esc(L.role[r])}</span> ${esc(h)}</li>`).join('')}</ul><span class="small">Le périmètre (pédagogique / bâtiment) limite ce qu’un compte voit et modifie. L’expiration désactive automatiquement les comptes temporaires (stagiaires, prestataires). Après 5 mots de passe erronés, le compte est verrouillé 15 minutes.</span></div>` : ''}${table(cols, rows)}`);
 }
-function usForm(id) {
+async function vSections() {
+  const [rows, us] = await Promise.all([api('sections'), can('users') ? api('users') : Promise.resolve([])]);
+  const fos = us.filter((u) => u.role === 'formateur' && u.actif);
+  S.secRows = rows; S.secFos = fos;
   const adm = can('users');
-  const cur = id ? S.users.find((u) => u.id === Number(id)) : { role: adm ? 'utilisateur' : 'apprenant', perimetre: 'tous' };
+  view(`<div class="pagehead"><h1>Sections</h1>${adm ? '<button class="btn" data-act="sec-new">+ Nouvelle section</button>' : ''}</div>
+   <div class="card small" style="margin-bottom:1rem">Chaque section a <b>un seul formateur référent</b> : lui seul valide les modifications de ses apprentis. En son absence, l’administrateur peut valider (ou réaffecter la section à un autre formateur).</div>
+   ${table([{ label: 'Section', h: (r) => `<b>${esc(r.nom)}</b>` }, { label: 'Apprentis', k: 'apprentis' },
+     { label: 'Formateur référent', h: (r) => r.formateur ? esc(r.formateur) : '<span class="badge b-warn">Aucun — validation par l’admin</span>' },
+     ...(adm ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="sec-edit" data-id="${r.id}">Changer le référent</button> <button class="btn dng sm" data-act="sec-del" data-id="${r.id}">Suppr.</button>` }] : [])], rows)}`);
+}
+function secForm(id) {
+  const cur = id ? S.secRows.find((x) => x.id === Number(id)) : {};
+  const opts = (S.secFos || []).map((u) => [u.id, `${u.prenom || ''} ${u.nom}`.trim()]);
+  formModal({ title: id ? `Référent de « ${cur.nom} »` : 'Nouvelle section', values: cur,
+    fields: [...(id ? [] : [{ k: 'nom', label: 'Nom de la section', req: true, full: true }]), { k: 'formateur_id', label: 'Formateur référent', type: 'select', options: opts, full: true, hint: 'Vide = validation par l’administrateur uniquement' }],
+    onSubmit: async (d) => { if (id) await api('sections/' + id, 'PUT', { formateur_id: d.formateur_id || null }); else await api('sections', 'POST', { nom: d.nom, formateur_id: d.formateur_id || null }); closeModal(); toast('Enregistré'); render(); } });
+}
+function usForm(id) {
+  const adm = can('users') || can('staff');
+  const roleOpts = entries(L.role).filter(([r]) => (S.manage || []).includes(r));
+  const cur = id ? S.users.find((u) => u.id === Number(id)) : { role: can('users') ? 'utilisateur' : can('staff') ? 'technicien' : 'apprenant', perimetre: 'tous' };
   const sbOpts = (S.sbList || []).map((x) => [x.id, x.nom]);
   formModal({ title: id ? 'Modifier le compte' : adm ? 'Nouvel utilisateur' : 'Nouvel apprenti', values: { ...cur, expire_le: cur.expire_le },
     note: id ? 'Renseigner un mot de passe réinitialise le compte (changement exigé à la prochaine connexion).' : 'Le mot de passe est temporaire : la personne devra le changer à sa première connexion.',
     fields: [{ k: 'prenom', label: 'Prénom' }, { k: 'nom', label: 'Nom', req: true }, { k: 'email', label: adm ? 'Email (ou identifiant pour un apprenti)' : 'Identifiant', req: true },
-      ...(adm ? [{ k: 'role', label: 'Profil', type: 'select', req: true, options: entries(L.role) }, { k: 'perimetre', label: 'Périmètre', type: 'select', req: true, options: entries(L.perimetre) }] : []),
-      { k: 'section', label: 'Section (apprentis)' },
+      ...(adm ? [{ k: 'role', label: 'Profil', type: 'select', req: true, options: roleOpts }, ...(can('users') ? [{ k: 'perimetre', label: 'Périmètre', type: 'select', req: true, options: entries(L.perimetre), hint: 'Formateur / apprenti = pédagogique, technicien / responsable = bâtiment : imposé automatiquement' }] : [])] : []),
+      { k: 'section', label: 'Section (apprentis)', list: (S.sections || []).map((x) => x.nom) },
       { k: 'sandbox_id', label: 'Bac à sable (apprentis)', type: 'select', options: sbOpts, hint: adm ? 'Vide = l’apprenti travaille sur le parc réel, ses modifications étant soumises à validation' : '' },
       { k: 'expire_le', label: 'Expiration du compte', type: 'date', hint: 'Facultatif' },
       ...(id ? [{ k: 'actif', label: 'Compte actif', type: 'checkbox' }, { k: 'deverrouiller', label: 'Déverrouiller le compte', type: 'checkbox' }] : []),
@@ -661,6 +685,7 @@ const A = {
   'pl-gen-all': async () => { const r = await api('plans/generer-dus', 'POST'); toast(`${r.generees} intervention(s) générée(s)`); render(); },
   'ref-new': (d) => refForm(d.t), 'ref-edit': (d) => refForm(d.t, d.id),
   'ref-del': async (d) => { if (askDel('cet élément')) { await api(`${d.t}/${d.id}`, 'DELETE'); render(); } },
+  'sec-new': () => secForm(), 'sec-edit': (d) => secForm(d.id), 'sec-del': async (d) => { if (confirm('Supprimer cette section ?')) { await api('sections/' + d.id, 'DELETE'); toast('Section supprimée'); render(); } },
   'us-new': () => usForm(), 'us-edit': (d) => usForm(d.id),
   scan: () => scan(),
   'us-quick': () => quickForm(),
@@ -710,7 +735,7 @@ async function boot() {
   let me = null;
   try { me = await api('auth/me'); }
   catch (e) { if (e.status === 403 && S.sb) { S.sb = null; store.set('marcel_sb', null); try { me = await api('auth/me'); } catch { me = null; } } }
-  S.user = me ? me.user : null; S.caps = me ? me.caps : []; S.sandbox = me ? me.sandbox : null;
+  S.user = me ? me.user : null; S.caps = me ? me.caps : []; S.sandbox = me ? me.sandbox : null; S.manage = me ? (me.manage || []) : [];
   if (S.user && !can('sandbox')) { S.sb = null; store.set('marcel_sb', null); }
   if (!S.user) { const st = await api('setup').catch(() => ({ needed: false })); return st.needed ? setupScreen() : loginScreen(); }
   if (S.user.must_change_password) return pwScreen();

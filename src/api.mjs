@@ -25,11 +25,16 @@ const readCookie = (req, name) => {
 const NAME = (a) => `NULLIF(TRIM(${a}.nom || ' ' || ${a}.prenom), '')`;
 
 // ---------------------------------------------------------------- Profils
-export const ROLES = ["admin", "pilote", "technicien", "formateur", "apprenant", "utilisateur", "lecteur", "prestataire"];
+export const ROLES = ["admin", "responsable", "pilote", "technicien", "formateur", "apprenant", "utilisateur", "lecteur", "prestataire"];
+// Périmètre imposé par le profil (non modifiable) : la pédagogie et le bâtiment sont étanches
+const ROLE_PERIM = { formateur: "pedagogique", apprenant: "pedagogique", technicien: "batiment", responsable: "batiment" };
+const STAFF_ROLES = ["technicien", "prestataire", "utilisateur", "lecteur"]; // gérés par le Responsable Opérations
+const fixPerim = (u) => { if (u && ROLE_PERIM[u.role]) u.perimetre = ROLE_PERIM[u.role]; return u; };
 const BASE_CAPS = {
   admin: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "del", "users", "journal", "sandbox", "scenario", "apprenants", "valider"],
+  responsable: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "del", "staff"],
   pilote: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w"],
-  technicien: ["st.w", "iv.w", "iv.c"],
+  technicien: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w"],
   formateur: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "sandbox", "scenario", "apprenants", "valider"],
   apprenant: [],
   utilisateur: ["iv.c"],
@@ -166,7 +171,7 @@ async function authenticate(req) {
   try {
     const { payload } = await jwtVerify(token, secret());
     const rows = await q(`SELECT ${USER_COLS} FROM users WHERE id=$1 AND actif AND (expire_le IS NULL OR expire_le >= current_date)`, [Number(payload.sub)]);
-    return rows[0] || null;
+    return fixPerim(rows[0]) || null;
   } catch { return null; }
 }
 
@@ -343,26 +348,28 @@ async function handle(req, segs, url, inject) {
   const ctx = inject ? inject.ctx : await sandboxCtx(req, me);
 
   if (a === "auth" && b === "me") {
-    return json({ user: me, caps: ctx.caps, sandbox: ctx.sandbox ? { id: ctx.sandbox.id, nom: ctx.sandbox.nom, description: ctx.sandbox.description, consignes: ctx.sandbox.consignes } : null });
+    return json({ user: me, caps: ctx.caps, manage: manageRoles(ctx), sandbox: ctx.sandbox ? { id: ctx.sandbox.id, nom: ctx.sandbox.nom, description: ctx.sandbox.description, consignes: ctx.sandbox.consignes } : null });
   }
   if (me.must_change_password) fail(403, "Changement de mot de passe requis");
 
   // ---------- Apprenti en production : toute modification devient une proposition à valider
   if (ctx.propose && !ctx.replay && method !== "GET" && RES[a] && !(a === "interventions" && c === "commentaires")) return await proposer(ctx, req, segs);
 
+  const propScope = () => (has(ctx, "users") ? "TRUE" : `u.section IN (SELECT nom FROM sections WHERE formateur_id=${me.id})`);
   // ---------- Propositions (file de validation)
   if (a === "propositions") {
     const rev = has(ctx, "valider");
     if (!rev && me.role !== "apprenant") fail(403, "Droits insuffisants pour cette action");
     if (method === "GET" && !b) {
       const st = url.searchParams.get("statut");
-      const w = [rev ? "TRUE" : `p.user_id=${me.id}`];
+      const w = [rev ? propScope() : `p.user_id=${me.id}`];
       if (st === "en_attente") w.push("p.statut='en_attente'"); else if (st === "traitees") w.push("p.statut<>'en_attente'");
       return json(await q(`SELECT p.id, p.resume, p.donnees, p.statut, p.commentaire, p.erreur, p.created_at, p.traite_le, ${NAME("u")} AS apprenti, u.section, ${NAME("t")} AS traite_par
         FROM propositions p JOIN users u ON u.id=p.user_id LEFT JOIN users t ON t.id=p.traite_par WHERE ${w.join(" AND ")}
         ORDER BY (p.statut='en_attente') DESC, p.id DESC LIMIT 300`));
     }
     const id = idOf(b);
+    if (rev && (c === "valider" || c === "refuser") && !(await q(`SELECT 1 FROM propositions p JOIN users u ON u.id=p.user_id WHERE p.id=$1 AND ${propScope()}`, [id])).length) fail(403, "Cette proposition relève du formateur référent de la section (ou de l'administrateur)");
     if (method === "POST" && c === "retirer") {
       const r = await q("UPDATE propositions SET statut='retiree', traite_le=now() WHERE id=$1 AND user_id=$2 AND statut='en_attente' RETURNING id", [id, me.id]);
       return r.length ? json({ ok: true }) : fail(404, "Proposition introuvable ou déjà traitée");
@@ -422,7 +429,7 @@ async function handle(req, segs, url, inject) {
       (SELECT round(avg(i.duree_heures)::numeric,1) ${fromI} ${andI("i.statut='terminee' AND i.duree_heures IS NOT NULL AND i.date_cloture > now() - interval '90 days'")}) AS duree_moyenne,
       (SELECT count(*)::int FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")}) AS stocks_alerte,
       (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.prochaine_date <= current_date")}) AS preventif_du,
-      ${has(ctx, "valider") ? "(SELECT count(*)::int FROM propositions WHERE statut='en_attente')" : "0"} AS propositions`))[0];
+      ${has(ctx, "valider") ? `(SELECT count(*)::int FROM propositions p JOIN users u ON u.id=p.user_id WHERE p.statut='en_attente' AND ${propScope()})` : "0"} AS propositions`))[0];
     const [stocks, interventions, plans] = await Promise.all([
       q(`SELECT s.id, s.reference, s.designation, s.quantite, s.unite, s.seuil_alerte FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")} ORDER BY (s.quantite - s.seuil_alerte) LIMIT 8`),
       q(`${RES.interventions.select} ${RES.interventions.from} ${andI("i.statut IN ('demandee','planifiee','en_cours')")} ORDER BY CASE i.priorite WHEN 'urgente' THEN 1 WHEN 'haute' THEN 2 WHEN 'normale' THEN 3 ELSE 4 END, i.date_demande LIMIT 8`),
@@ -432,32 +439,74 @@ async function handle(req, segs, url, inject) {
   }
 
   // ---------- Utilisateurs (admin ; formateur : ses apprenants)
+  // ---------- Sections (formateur référent unique)
+  if (a === "sections") {
+    const adm = has(ctx, "users");
+    if (!adm && !has(ctx, "apprenants")) fail(403, "Droits insuffisants pour cette action");
+    if (method === "GET") {
+      return json(await q(`SELECT s.id, s.nom, s.formateur_id, ${NAME("f")} AS formateur, (SELECT count(*)::int FROM users u WHERE u.role='apprenant' AND u.section=s.nom) AS apprentis
+        FROM sections s LEFT JOIN users f ON f.id=s.formateur_id ${adm ? "" : `WHERE s.formateur_id=${me.id}`} ORDER BY s.nom`));
+    }
+    need(ctx, "users");
+    const body = method === "DELETE" ? {} : await req.json();
+    const fid = body.formateur_id ? idOf(String(body.formateur_id)) : null;
+    if (fid && !(await q("SELECT 1 FROM users WHERE id=$1 AND role='formateur' AND actif", [fid])).length) fail(400, "Le référent doit être un formateur actif");
+    if (method === "POST") {
+      const nom = s(body.nom); if (!nom) fail(400, "Champ obligatoire : nom");
+      const r = await q("INSERT INTO sections (nom, formateur_id) VALUES ($1,$2) RETURNING id", [nom, fid]);
+      await log(ctx, "create", "sections", r[0].id, nom);
+      return json({ id: r[0].id }, 201);
+    }
+    const id = idOf(b);
+    if (method === "PUT") {
+      const r = await q("UPDATE sections SET formateur_id=$1 WHERE id=$2 RETURNING nom", [fid, id]);
+      if (!r.length) fail(404, "Section introuvable");
+      await log(ctx, "update", "sections", id, `référent : ${fid ?? "aucun"}`);
+      return json({ ok: true });
+    }
+    if (method === "DELETE") {
+      const sec = (await q("SELECT nom FROM sections WHERE id=$1", [id]))[0];
+      if (!sec) fail(404, "Section introuvable");
+      if ((await q("SELECT 1 FROM users WHERE section=$1 LIMIT 1", [sec.nom])).length) fail(409, "Cette section contient encore des comptes");
+      await q("DELETE FROM sections WHERE id=$1", [id]);
+      return json({ ok: true });
+    }
+    fail(405, "Méthode non supportée");
+  }
+
+  // ---------- Utilisateurs : admin (tous), Responsable Opérations (équipe bâtiment), formateur (ses apprentis)
   if (a === "users") {
+    const roles = manageRoles(ctx);
+    if (!roles.length) fail(403, "Droits insuffisants pour cette action");
     const admin = has(ctx, "users");
-    if (!admin && !has(ctx, "apprenants")) fail(403, "Droits insuffisants pour cette action");
-    const mine = admin ? "TRUE" : `(role='apprenant' AND (sandbox_id IS NULL OR sandbox_id IN (SELECT id FROM sandboxes WHERE formateur_id=${me.id})))`;
-    const cols = "id,email,nom,prenom,role,actif,must_change_password,created_at,last_login,perimetre,sandbox_id,expire_le,section,(verrou_jusqua > now()) AS verrouille";
+    const mine = admin ? "TRUE"
+      : has(ctx, "staff") ? `role IN ('technicien','prestataire','utilisateur','lecteur')`
+      : `(role='apprenant' AND (section IN (SELECT nom FROM sections WHERE formateur_id=${me.id}) OR sandbox_id IN (SELECT id FROM sandboxes WHERE formateur_id=${me.id})))`;
+    const cols = "id,email,nom,prenom,role,actif,must_change_password,created_at,last_login,CASE role WHEN 'formateur' THEN 'pedagogique' WHEN 'apprenant' THEN 'pedagogique' WHEN 'technicien' THEN 'batiment' WHEN 'responsable' THEN 'batiment' ELSE perimetre END AS perimetre,sandbox_id,expire_le,section,(verrou_jusqua > now()) AS verrouille";
     if (method === "GET") return json(await q(`SELECT ${cols} FROM users WHERE ${mine} ORDER BY nom`));
-    if (method === "POST" && b === "apprenants") return await creerApprentis(ctx, await req.json());
+    if (method === "POST" && b === "apprenants") { need(ctx, "apprenants"); return await creerApprentis(ctx, await req.json()); }
     const parse = async (body, isNew, targetRole) => {
       const out = {};
+      const role = isNew ? (roles.length > 1 ? body.role : roles[0]) : body.role !== undefined ? body.role : targetRole;
+      if (isNew || body.role !== undefined) {
+        if (!roles.includes(role)) fail(400, "Profil invalide ou non autorisé pour vous");
+        out.role = role;
+      }
       if (isNew || body.email !== undefined) {
         const email = String(body.email || "").trim().toLowerCase();
-        const apprenti = (isNew ? (admin ? body.role : "apprenant") : targetRole) === "apprenant";
+        const apprenti = role === "apprenant";
         if (!/^\S+@\S+\.\S+$/.test(email) && !(apprenti && /^[a-z0-9._-]{3,}$/.test(email))) fail(400, apprenti ? "Identifiant ou email invalide" : "Email invalide");
         out.email = email;
       }
-      if (body.section !== undefined) out.section = s(body.section);
+      if (body.section !== undefined) out.section = body.section ? await ensureSection(ctx, body.section) : null;
       if (isNew || body.nom !== undefined) { if (!String(body.nom || "").trim()) fail(400, "Champ obligatoire : nom"); out.nom = String(body.nom).trim(); }
       if (body.prenom !== undefined) out.prenom = String(body.prenom).trim();
-      if (isNew || body.role !== undefined) {
-        const role = admin ? body.role : "apprenant";
-        if (!ROLES.includes(role)) fail(400, "Rôle invalide");
-        out.role = role;
-      }
-      if (admin && body.perimetre !== undefined) { if (!["tous", "pedagogique", "batiment"].includes(body.perimetre)) fail(400, "Périmètre invalide"); out.perimetre = body.perimetre; }
+      if (ROLE_PERIM[role]) { if (isNew || body.role !== undefined) out.perimetre = ROLE_PERIM[role]; }
+      else if (admin && body.perimetre !== undefined) { if (!["tous", "pedagogique", "batiment"].includes(body.perimetre)) fail(400, "Périmètre invalide"); out.perimetre = body.perimetre; }
+      else if (!admin && isNew) out.perimetre = "batiment"; // équipe du Responsable Opérations
       if (body.expire_le !== undefined) { out.expire_le = body.expire_le ? (/^\d{4}-\d{2}-\d{2}/.test(body.expire_le) ? String(body.expire_le).slice(0, 10) : fail(400, "Date d'expiration invalide")) : null; }
-      if (body.sandbox_id !== undefined || (isNew && !admin)) {
+      if (body.sandbox_id !== undefined) {
+        if (body.sandbox_id && !has(ctx, "apprenants")) fail(403, "Bac à sable réservé aux formateurs");
         const sid = body.sandbox_id ? idOf(String(body.sandbox_id)) : null;
         if (sid) await mySandbox(ctx, sid);
         out.sandbox_id = sid;
@@ -468,7 +517,6 @@ async function handle(req, segs, url, inject) {
     if (method === "POST") {
       const body = await req.json();
       const f = await parse(body, true);
-      if (!admin) f.role = "apprenant";
       f.password_hash = await bcrypt.hash(strongPw(body.password), 10);
       f.must_change_password = true;
       const keys = Object.keys(f);
@@ -809,8 +857,9 @@ const PW_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const genPw = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), (n) => PW_ALPHABET[n % PW_ALPHABET.length]).join("");
 
 async function creerApprentis(ctx, body) {
-  const section = s(body.section);
-  if (!section) fail(400, "Champ obligatoire : section");
+  if (!s(body.section)) fail(400, "Champ obligatoire : section");
+  if (!Array.isArray(body.lignes) || body.lignes.some((l) => !String(l.nom || "").trim() || !String(l.prenom || "").trim())) fail(400, body.lignes?.length ? "Nom et prénom obligatoires pour chaque apprenti" : "Aucun apprenti à créer");
+  const section = await ensureSection(ctx, body.section);
   const sid = body.sandbox_id ? idOf(String(body.sandbox_id)) : null;
   if (sid) await mySandbox(ctx, sid);
   const lignes = Array.isArray(body.lignes) ? body.lignes : [];
@@ -860,11 +909,22 @@ async function proposer(ctx, req, segs) {
   return json({ propose: true, id: r[0].id, message: "Proposition envoyée au formateur : elle sera appliquée après validation." }, 202);
 }
 async function appliquer(ctx, prop) {
-  const user = (await q(`SELECT ${USER_COLS} FROM users WHERE id=$1 AND actif`, [prop.user_id]))[0];
+  const user = fixPerim((await q(`SELECT ${USER_COLS} FROM users WHERE id=$1 AND actif`, [prop.user_id]))[0]);
   if (!user) fail(409, "Le compte de l'apprenti est introuvable ou désactivé");
   const rctx = { me: user, sb: null, sandbox: null, caps: [...SANDBOX_CAPS], replay: true, valideur: `${ctx.me.prenom} ${ctx.me.nom}`.trim() };
   const url = new URL("https://marcel.local/api/" + prop.chemin);
   const req2 = new Request(url, { method: prop.methode, headers: { "x-requested-with": "gmao", "content-type": "application/json" }, body: prop.methode === "DELETE" ? undefined : JSON.stringify(prop.donnees?.body ?? {}) });
   try { return await handle(req2, prop.chemin.split("/").filter(Boolean), url, { me: user, ctx: rctx }); }
   catch (e) { return errorResponse(e); }
+}
+
+const manageRoles = (ctx) => (has(ctx, "users") ? ROLES : has(ctx, "staff") ? STAFF_ROLES : has(ctx, "apprenants") ? ["apprenant"] : []);
+/** Crée la section si besoin (le formateur créateur en devient le référent unique) ou vérifie qu'elle lui appartient. */
+async function ensureSection(ctx, nomBrut) {
+  const nom = s(nomBrut);
+  if (!nom) return null;
+  const sec = (await q("SELECT id, formateur_id FROM sections WHERE nom=$1", [nom]))[0];
+  if (!sec) { await q("INSERT INTO sections (nom, formateur_id) VALUES ($1,$2)", [nom, ctx.me.role === "formateur" ? ctx.me.id : null]); return nom; }
+  if (ctx.me.role === "formateur" && sec.formateur_id !== ctx.me.id) fail(403, "Cette section est suivie par un autre formateur");
+  return nom;
 }
