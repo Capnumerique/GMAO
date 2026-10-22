@@ -314,6 +314,15 @@ if (mySec) {
   r = await call("PUT", `/api/sandboxes/${sbS}`, { section: mySec.nom }, fo2.c); ck("réaffectation", r.s === 200);
   r = await call("DELETE", `/api/sandboxes/${sbS}`, null, fo2.c); ck("supprimer un projet ne supprime pas les apprentis", r.s === 200);
   r = await call("GET", "/api/users", null, fo2.c); ck("apprentis conservés", r.j.filter((u) => u.role === "apprenant").length === avant, r.j.length);
+  const pj = [];
+  for (let k = 1; k <= 5; k++) { r = await call("POST", "/api/sandboxes", { nom: "Projet " + k, section: mySec.nom, apprenant_ids: [] }, fo2.c); ck("projet " + k + "/5", r.s === 201 && r.j.affectes === 0, r.j); pj.push(r.j.id); }
+  r = await call("POST", "/api/sandboxes", { nom: "Projet 6", section: mySec.nom }, fo2.c); ck("6e projet refusé", r.s === 409, r.j);
+  r = await call("GET", `/api/sandboxes/${pj[0]}/membres`, null, fo2.c); const ap0 = r.j.map((x) => x.id); ck("membres possibles", ap0.length === nAp, r.j);
+  r = await call("PUT", `/api/sandboxes/${pj[0]}/membres`, { ids: ap0.slice(0, 1) }, fo2.c); ck("affectation d'un apprenti", r.s === 200 && r.j.membres === 1, r.j);
+  r = await call("PUT", `/api/sandboxes/${pj[1]}/membres`, { ids: ap0 }, fo2.c); ck("déplacement vers un autre projet", r.s === 200 && r.j.membres === nAp, r.j);
+  r = await call("GET", "/api/sandboxes", null, fo2.c); ck("effectifs par projet", r.j.find((x) => x.id === pj[0]).apprenants === 0 && r.j.find((x) => x.id === pj[1]).apprenants === nAp, r.j.map((x) => x.apprenants));
+  r = await call("PUT", `/api/sandboxes/${pj[0]}`, { actif: false }, fo2.c); r = await call("POST", "/api/sandboxes", { nom: "Projet 6 bis", section: mySec.nom }, fo2.c); ck("place libérée par un projet désactivé", r.s === 201, r.j);
+  r = await call("PUT", `/api/sandboxes/${pj[0]}`, { actif: true }, fo2.c); ck("réactivation au-delà du quota refusée", r.s === 409, r.j);
 } else ck("section avec référent attendue", false);
 
 // divers

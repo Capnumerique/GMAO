@@ -318,6 +318,11 @@ async function moveStock(ctx, stockId, zoneId, delta, motif, interventionId = nu
   await q("INSERT INTO mouvements_stock (stock_id, delta, motif, intervention_id, user_id, zone_id) VALUES ($1,$2,$3,$4,$5,$6)", [stockId, delta, motif, interventionId, ctx.me.id, z]);
   return { quantite: tot[0].quantite, zone_id: z };
 }
+const MAX_PROJETS = 5;
+async function checkQuotaProjets(section, exceptId = 0) {
+  const n = Number((await q("SELECT count(*)::int AS n FROM sandboxes WHERE section=$1 AND actif AND id<>$2", [section, exceptId]))[0].n);
+  if (n >= MAX_PROJETS) fail(409, `Cette section a déjà ${MAX_PROJETS} projets actifs (maximum)`);
+}
 async function ownSection(ctx, nom) {
   if (has(ctx, "users")) return;
   const r = await q("SELECT 1 FROM sections WHERE nom=$1 AND formateur_id=$2", [nom, ctx.me.id]);
@@ -676,12 +681,15 @@ async function handle(req, segs, url, inject) {
       if (!nom) fail(400, "Champ obligatoire : nom");
       const scid = body.scenario_id ? idOf(String(body.scenario_id)) : null;
       const sec = s(body.section);
-      if (sec) await ownSection(ctx, sec);
+      if (sec) { await ownSection(ctx, sec); await checkQuotaProjets(sec); }
+      const ids = Array.isArray(body.apprenant_ids) ? body.apprenant_ids.map((x) => idOf(String(x))) : null;
       const row = (await q("INSERT INTO sandboxes (nom,description,formateur_id,scenario_id,cloner,section) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *", [nom, s(body.description), me.id, scid, !!body.cloner, sec]))[0];
       try { await fillSandbox(row, me.perimetre); }
       catch (e) { await q("DELETE FROM sandboxes WHERE id=$1", [row.id]); throw e; }
       let affectes = 0;
-      if (sec) affectes = (await q("UPDATE users SET sandbox_id=$1 WHERE role='apprenant' AND section=$2 RETURNING id", [row.id, sec])).length;
+      if (sec) affectes = (await (ids
+        ? q("UPDATE users SET sandbox_id=$1 WHERE role='apprenant' AND section=$2 AND id = ANY($3::int[]) RETURNING id", [row.id, sec, ids])
+        : q("UPDATE users SET sandbox_id=$1 WHERE role='apprenant' AND section=$2 AND sandbox_id IS NULL RETURNING id", [row.id, sec]))).length;
       await log(ctx, "create", "sandboxes", row.id, sec ? `${nom} · ${sec}` : nom);
       return json({ id: row.id, affectes }, 201);
     }
@@ -701,17 +709,32 @@ async function handle(req, segs, url, inject) {
       if (body.nom !== undefined) { vals.push(String(body.nom).trim()); sets.push(`nom=$${vals.length}`); }
       if (body.description !== undefined) { vals.push(s(body.description)); sets.push(`description=$${vals.length}`); }
       if (body.actif !== undefined) { vals.push(!!body.actif); sets.push(`actif=$${vals.length}`); }
+      if (body.actif === true && !sb.actif && sb.section) await checkQuotaProjets(sb.section, id);
       if (body.section !== undefined) {
         const sec = s(body.section);
-        if (sec) await ownSection(ctx, sec);
-        await q("UPDATE users SET sandbox_id=NULL WHERE sandbox_id=$1 AND role='apprenant'", [id]);
+        if (sec) { await ownSection(ctx, sec); if (sec !== sb.section) await checkQuotaProjets(sec, id); }
+        if (sec !== sb.section) await q("UPDATE users SET sandbox_id=NULL WHERE sandbox_id=$1 AND role='apprenant'", [id]);
         vals.push(sec); sets.push(`section=$${vals.length}`);
-        if (sec) await q("UPDATE users SET sandbox_id=$1 WHERE role='apprenant' AND section=$2", [id, sec]);
+        if (sec && sec !== sb.section) await q("UPDATE users SET sandbox_id=$1 WHERE role='apprenant' AND section=$2 AND sandbox_id IS NULL", [id, sec]);
       }
       if (!sets.length) fail(400, "Rien à modifier");
       vals.push(id);
       await q(`UPDATE sandboxes SET ${sets.join(",")} WHERE id=$${vals.length}`, vals);
       return json({ ok: true });
+    }
+    if (c === "membres" && method === "GET") {
+      if (!sb.section) return json([]);
+      return json(await q(`SELECT u.id, TRIM(u.nom || ' ' || COALESCE(u.prenom,'')) AS nom, u.sandbox_id, p.nom AS projet FROM users u LEFT JOIN sandboxes p ON p.id=u.sandbox_id
+        WHERE u.role='apprenant' AND u.section=$1 ORDER BY u.nom`, [sb.section]));
+    }
+    if (c === "membres" && method === "PUT") {
+      if (!sb.section) fail(400, "Ce projet n'est rattaché à aucune section");
+      const body = await req.json();
+      const ids = (Array.isArray(body.ids) ? body.ids : []).map((x) => idOf(String(x)));
+      await q("UPDATE users SET sandbox_id=NULL WHERE sandbox_id=$1 AND role='apprenant' AND NOT (id = ANY($2::int[]))", [id, ids]);
+      const n = (await q("UPDATE users SET sandbox_id=$1 WHERE role='apprenant' AND section=$2 AND id = ANY($3::int[]) RETURNING id", [id, sb.section, ids])).length;
+      await log(ctx, "update", "sandboxes", id, `${n} membre(s)`);
+      return json({ membres: n });
     }
     if (method === "POST" && c === "liberer") {
       const n = (await q("UPDATE users SET sandbox_id=NULL WHERE sandbox_id=$1 AND role='apprenant' RETURNING id", [id])).length;

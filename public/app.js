@@ -618,17 +618,18 @@ async function vSandboxes() {
   const cols = [{ label: 'Projet', h: (r) => `<b>${esc(r.nom)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Section', h: (r) => r.section ? `<span class="badge b-mag">${esc(r.section)}</span>` : '<span class="small">Individuel</span>' }, { label: 'Scénario', h: (r) => esc(r.scenario || (r.cloner ? 'Copie du parc réel' : '—')) },
     { label: 'Formateur', k: 'formateur' }, { label: 'Apprentis', k: 'apprenants' }, { label: 'Équip. / interv.', h: (r) => `${r.equipements} / ${r.interventions}` },
     { label: 'État', h: (r) => (r.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Désactivé</span>') },
-    { label: '', h: (r) => `<button class="btn sm" data-act="sb-open" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Ouvrir</button> ${r.section ? `<button class="btn sec sm" data-act="sb-free" data-id="${r.id}">Libérer la section</button> ` : ''}<button class="btn sec sm" data-act="sb-bilan" data-id="${r.id}">Bilan</button> <button class="btn sec sm" data-act="sb-reset" data-id="${r.id}">Réinitialiser</button> <button class="btn sec sm" data-act="sb-toggle" data-id="${r.id}">${r.actif ? 'Désactiver' : 'Activer'}</button> <button class="btn dng sm" data-act="sb-del" data-id="${r.id}">Suppr.</button>` }];
+    { label: '', h: (r) => `<button class="btn sm" data-act="sb-open" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Ouvrir</button> ${r.section ? `<button class="btn sec sm" data-act="sb-members" data-id="${r.id}">Membres</button> <button class="btn sec sm" data-act="sb-free" data-id="${r.id}">Libérer la section</button> ` : ''}<button class="btn sec sm" data-act="sb-bilan" data-id="${r.id}">Bilan</button> <button class="btn sec sm" data-act="sb-reset" data-id="${r.id}">Réinitialiser</button> <button class="btn sec sm" data-act="sb-toggle" data-id="${r.id}">${r.actif ? 'Désactiver' : 'Activer'}</button> <button class="btn dng sm" data-act="sb-del" data-id="${r.id}">Suppr.</button>` }];
   view(`<div class="pagehead"><h1>Projets pédagogiques (bacs à sable)</h1><button class="btn" data-act="sb-new">+ Nouveau projet</button></div>
    <div class="card" style="margin-bottom:1rem">Un bac à sable est une copie <b>isolée</b> du parc, avec ses propres équipements, stocks, interventions et plans. Les apprentis y ont tous les droits sans jamais toucher la production. « Ouvrir » vous y place pour préparer ou corriger ; « Réinitialiser » restaure le scénario de départ.</div>${table(cols, rows)}`);
 }
 async function sbForm() {
   const [scs, secs] = await Promise.all([api('scenarios'), api('sections')]);
-  formModal({ title: 'Nouveau projet pédagogique', note: 'Avec une section, tous ses apprentis rejoignent ce projet immédiatement ; ils retrouvent le parc réel (avec validation) quand vous libérez la section.', fields: [{ k: 'nom', label: 'Nom (ex. BTS ATI 1 — dépannage convoyeur)', req: true, full: true },
+  formModal({ title: 'Nouveau projet pédagogique', note: 'Jusqu’à 5 projets actifs par section : répartissez ensuite les apprentis avec « Membres ». Un apprenti sans projet travaille sur le parc réel, avec validation.', fields: [{ k: 'nom', label: 'Nom (ex. BTS ATI 1 — dépannage convoyeur)', req: true, full: true },
     { k: 'section', label: 'Section concernée', type: 'select', options: secs.filter((x) => x.formateur_id).map((x) => [x.nom, `${x.nom} (${x.apprentis} apprenti(s))`]), full: true, hint: 'Vide = projet individuel, à affecter apprenti par apprenti' },
     { k: 'scenario_id', label: 'Scénario de départ', type: 'select', options: scs.map((s) => [s.id, `${s.titre}${s.niveau ? ' · ' + s.niveau : ''}`]) },
+    { k: 'tous', label: 'Affecter d’emblée les apprentis de la section qui n’ont pas encore de projet', type: 'checkbox', def: true },
     { k: 'cloner', label: 'Copier aussi le parc réel (équipements, stocks, plans)', type: 'checkbox' }, { k: 'description', label: 'Description', type: 'textarea', full: true }],
-  onSubmit: async (d) => { const r = await api('sandboxes', 'POST', d); closeModal(); toast(r.affectes ? `Projet créé · ${r.affectes} apprenti(s) affecté(s)` : 'Projet créé'); await shell(); onHash(); } });
+  onSubmit: async (d) => { const body = { ...d }; if (d.section && !d.tous) body.apprenant_ids = []; delete body.tous; const r = await api('sandboxes', 'POST', body); closeModal(); toast(r.affectes ? `Projet créé · ${r.affectes} apprenti(s) affecté(s)` : 'Projet créé'); await shell(); onHash(); } });
 }
 async function sbBilan(id) {
   const d = await api(`sandboxes/${id}/bilan`);
@@ -714,6 +715,13 @@ const A = {
   },
   consignes: () => openModal(`${head('Consignes')}<h3>${esc(S.sandbox.nom)}</h3><p style="white-space:pre-wrap">${esc(S.sandbox.description || '')}</p><p style="white-space:pre-wrap">${esc(S.sandbox.consignes || '')}</p><div class="actions"><button class="btn" data-act="close">Compris</button></div>`),
   'sb-new': () => sbForm(),
+  'sb-members': async (d) => {
+    const rows = await api(`sandboxes/${d.id}/membres`); const sb = (S.sbRows || []).find((x) => x.id === Number(d.id)) || {};
+    openModal(`${head('Membres · ' + esc(sb.nom || ''))}<p class="small">Section ${esc(sb.section || '')}. Cochez les apprentis de ce projet ; un apprenti coché ici quitte son projet actuel.</p>
+     <form id="mb"><ul class="rolehelp" style="list-style:none;padding:0">${rows.map((u) => `<li><label><input type="checkbox" name="m" value="${u.id}" ${u.sandbox_id === Number(d.id) ? 'checked' : ''}> ${esc(u.nom)} <span class="small">${u.projet && u.sandbox_id !== Number(d.id) ? '(actuellement : ' + esc(u.projet) + ')' : u.projet ? '' : '(parc réel)'}</span></label></li>`).join('')}</ul>
+     <div class="actions"><button type="button" class="btn sec" data-act="close">Annuler</button><button class="btn" type="submit">Enregistrer</button></div></form>`);
+    $('#mb').onsubmit = async (e) => { e.preventDefault(); const ids = [...document.querySelectorAll('#mb input[name=m]:checked')].map((x) => x.value); await api(`sandboxes/${d.id}/membres`, 'PUT', { ids }); closeModal(); toast('Membres enregistrés'); render(); };
+  },
   'sb-free': async (d) => { if (confirm('Libérer la section ? Ses apprentis quittent ce projet et reviennent sur le parc réel (modifications soumises à validation).')) { const r = await api(`sandboxes/${d.id}/liberer`, 'POST', {}); toast(`${r.liberes} apprenti(s) libéré(s)`); render(); } },
   'sb-open': async (d) => { S.sb = d.id; store.set('marcel_sb', d.id); location.hash = '#/dashboard'; await boot(); },
   'sb-bilan': (d) => sbBilan(d.id),
