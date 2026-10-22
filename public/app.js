@@ -267,7 +267,7 @@ window.addEventListener('hashchange', () => { if (S.user) onHash(); });
 
 /* ---------- Tableau de bord ---------- */
 async function vDashboard() {
-  const d = await api('dashboard'); const k = d.kpi;
+  const [d, sto] = await Promise.all([api('dashboard'), can('users') ? api('stockage').catch(() => null) : Promise.resolve(null)]); const k = d.kpi;
   const kpi = (n, label, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><b>${n ?? 0}</b><span>${esc(label)}</span></a>`;
   view(`<div class="pagehead"><h1>Tableau de bord</h1><a class="btn" href="#/interventions">Interventions</a></div>
    <div class="kpis">
@@ -297,6 +297,9 @@ async function vDashboard() {
       { label: 'Plan', h: (r) => `${esc(r.titre)}<div class="small">${esc(r.equipement_code)} · ${esc(r.equipement_nom)}</div>` },
       { label: 'Échéance', h: (r) => (r.du ? `<span class="badge b-warn">${fmtDate(r.prochaine_date)}</span>` : fmtDate(r.prochaine_date)) },
     ], d.plans)}</div>
+    ${sto ? `<div class="card"><h2>Espace de stockage</h2><div class="small">Base de données + documents joints</div>
+     <div style="background:var(--line,#e5e5e5);border-radius:6px;height:12px;margin:.6rem 0;overflow:hidden"><div style="width:${Math.min(100, sto.pct)}%;height:100%;background:${sto.pct >= 90 ? '#c62828' : sto.pct >= 70 ? '#ef6c00' : '#2e7d32'}"></div></div>
+     <b>${fmtSize(sto.utilise)}</b> utilisés sur ${fmtSize(sto.limite)} (${num(sto.pct)} %)<div class="small">${sto.documents} document(s) joint(s) · ${fmtSize(sto.documents_octets)}${sto.pct >= 70 ? ' · <b>Pensez à purger ou à passer à un stockage supérieur</b>' : ''}</div></div>` : ''}
    </div>`);
 }
 

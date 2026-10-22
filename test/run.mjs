@@ -347,6 +347,9 @@ r = await call("GET", `/api/documents?entite=bidon&id=1`, null, pil.c); ck("obje
 r = await call("GET", `/api/documents?entite=equipement&id=999999`, null, pil.c); ck("équipement inconnu", r.s === 404);
 r = await call("GET", "/api/zones", null, adm); ck("zones rattachées à Beauvais (migration)", Array.isArray(r.j), 0);
 
+r = await call("GET", "/api/stockage", null, adm); ck("indicateur de stockage (admin)", r.s === 200 && r.j.utilise > 0 && r.j.limite > 0 && r.j.documents >= 0, r.j);
+r = await call("GET", "/api/stockage", null, pil.c); ck("indicateur réservé à l'admin", r.s === 403);
+
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
 r = await call("POST", "/api/equipements", { nom: "À supprimer", domaine: "batiment" }, adm); r = await call("DELETE", "/api/equipements/" + r.j.id, null, adm); ck("admin delete", r.s === 200);

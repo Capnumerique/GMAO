@@ -325,6 +325,12 @@ const DOC_EXT = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", j
   doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", odt: "application/vnd.oasis.opendocument.text", ods: "application/vnd.oasis.opendocument.spreadsheet",
   dwg: "application/octet-stream", dxf: "application/octet-stream", stp: "application/octet-stream", step: "application/octet-stream" };
+const STORAGE_LIMIT = (Number(process.env.STORAGE_LIMIT_MB) || 512) * 1024 * 1024;
+async function stockageInfo() {
+  const db = Number((await q("SELECT pg_database_size(current_database())::bigint AS n"))[0].n);
+  const dd = (await q("SELECT count(*)::int AS n, COALESCE(sum(taille),0)::bigint AS t FROM documents"))[0];
+  return { utilise: db, limite: STORAGE_LIMIT, documents: Number(dd.n), documents_octets: Number(dd.t), pct: Math.round((db / STORAGE_LIMIT) * 1000) / 10 };
+}
 const MAX_PROJETS = 5;
 async function checkQuotaProjets(section, exceptId = 0) {
   const n = Number((await q("SELECT count(*)::int AS n FROM sandboxes WHERE section=$1 AND actif AND id<>$2", [section, exceptId]))[0].n);
@@ -629,6 +635,10 @@ async function handle(req, segs, url, inject) {
   }
 
   // ---------- Bacs à sable
+  if (a === "stockage" && method === "GET") {
+    need(ctx, "users");
+    return json(await stockageInfo());
+  }
   if (a === "documents") {
     const ent = url.searchParams.get("entite"), eid = Number(url.searchParams.get("id"));
     const parent = async (e, i, write) => {
@@ -654,6 +664,7 @@ async function handle(req, segs, url, inject) {
       const buf = Buffer.from(await req.arrayBuffer());
       if (!buf.length) fail(400, "Fichier vide");
       if (buf.length > DOC_MAX) fail(413, "Fichier trop volumineux (3 Mo maximum)");
+      if ((await stockageInfo()).utilise + buf.length * 1.4 > STORAGE_LIMIT * 0.95) fail(507, "Espace de stockage presque saturé : contactez l'administrateur");
       if (ext === "pdf" && buf.subarray(0, 4).toString("latin1") !== "%PDF") fail(400, "Ce fichier n'est pas un PDF valide");
       if (ext === "png" && buf.subarray(1, 4).toString("latin1") !== "PNG") fail(400, "Ce fichier n'est pas une image PNG valide");
       if ((ext === "jpg" || ext === "jpeg") && !(buf[0] === 0xff && buf[1] === 0xd8)) fail(400, "Ce fichier n'est pas une image JPEG valide");
