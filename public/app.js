@@ -220,7 +220,7 @@ const NAV = [
   ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
   ['referentiels', 'Sites, zones & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
   ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Projets (bacs à sable)', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
-  ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants'), 'Administration'], ['journal', 'Journal', () => can('journal')],
+  ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants')], ['journal', 'Journal', () => can('journal')],
 ];
 const isAppPrenti = () => S.user && S.user.role === 'apprenant' && !S.sandbox;
 const allowed = (name) => { const n = NAV.find((x) => x[0] === name); return !!n && n[2](); };
@@ -235,9 +235,29 @@ async function shell() {
   $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><b>${APP_NAME}</b><em>GMAO</em></a><div class="sp"></div>
     <div class="userbox">${sbSel}<button data-act="scan" class="scanbtn" aria-label="Scanner un QR code">Scanner</button><span class="who">${esc(S.user.prenom)} ${esc(S.user.nom)} · <span class="badge b-mag">${esc(L.role[S.user.role])}</span></span>
     <button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
-    <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${esc(k === 'validations' && !can('valider') ? 'Mes propositions' : l)}${k === 'validations' && S.pending ? ` <span class="badge b-warn">${S.pending}</span>` : ''}</a>`).join('')}</nav><main id="view"></main></div>
+    <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${icon(k)}<span>${esc(k === 'validations' && !can('valider') ? 'Mes propositions' : l)}</span>${k === 'validations' && S.pending ? ` <span class="badge b-warn">${S.pending}</span>` : ''}</a>`).join('')}</nav><main id="view"></main></div>
     ${can('iv.c') || can('iv.w') ? '<button class="fab" data-act="iv-new" aria-label="Signaler un problème">+ Signaler</button>' : ''}`;
 }
+
+/* ---------- Icônes ---------- */
+const ICONS = {
+  dashboard: '<path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/>',
+  equipements: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>',
+  stocks: '<path d="M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"/>',
+  interventions: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>',
+  preventif: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  referentiels: '<path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  etiquettes: '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM20 14v7h-3"/>',
+  validations: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+  bacs: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/>',
+  scenarios: '<path d="M4 4h10a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4zM8 8h6"/>',
+  utilisateurs: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M17 5a3.5 3.5 0 0 1 0 7M22 20c0-3-2-5-5-5.5"/>',
+  sections: '<path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/>',
+  journal: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  alerte: '<path d="M12 3l10 18H2zM12 10v5M12 18h.01"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+};
+const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.dashboard}</svg>`;
 
 /* ---------- Routeur ---------- */
 let current = 'dashboard';
@@ -268,19 +288,26 @@ window.addEventListener('hashchange', () => { if (S.user) onHash(); });
 /* ---------- Tableau de bord ---------- */
 async function vDashboard() {
   const [d, sto] = await Promise.all([api('dashboard'), can('users') ? api('stockage').catch(() => null) : Promise.resolve(null)]); const k = d.kpi;
+  const tile = (n, label, href, color, ic) => `<a class="tile ${n > 0 ? color : 'ok'}" href="${href}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[n > 0 ? ic : 'check']}</svg><div><b data-count="${n ?? 0}">${n ?? 0}</b><span>${esc(label)}</span></div></a>`;
   const kpi = (n, label, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><b>${n ?? 0}</b><span>${esc(label)}</span></a>`;
-  view(`<div class="pagehead"><h1>Tableau de bord</h1><a class="btn" href="#/interventions">Interventions</a></div>
+  const hr = new Date().getHours(); const hello = hr < 6 || hr >= 18 ? 'Bonsoir' : 'Bonjour';
+  const alertes = [k.en_panne > 0 && `<b>${k.en_panne}</b> équipement(s) en panne`, k.a_traiter > 0 && `<b>${k.a_traiter}</b> demande(s) à traiter`, k.en_retard > 0 && `<b>${k.en_retard}</b> intervention(s) en retard`].filter(Boolean);
+  view(`<section class="hero"><div><h1>${hello} ${esc(S.user.prenom || S.user.nom)}</h1><div class="date">${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</div>
+    <p class="sub">${alertes.length ? 'À traiter aujourd’hui : ' + alertes.join(' · ') + '.' : 'Aucune urgence : le parc est sous contrôle.'}</p></div>
+    <div class="heroact">${can('iv.c') || can('iv.w') ? '<button class="btn" data-act="iv-new">+ Signaler un problème</button>' : ''}<a class="btn ghost" href="#/interventions" style="text-decoration:none">Interventions</a><a class="btn ghost" href="#/equipements" style="text-decoration:none">Équipements</a></div></section>
+   <div class="tiles">
+    ${tile(k.en_panne, 'Équipements en panne', '#/equipements?statut=en_panne', 'red', 'alerte')}
+    ${tile(k.a_traiter, 'Demandes à traiter', '#/interventions?statut=demandee', 'blue', 'interventions')}
+    ${tile(k.en_retard, 'Interventions en retard', '#/interventions', 'amber', 'preventif')}
+    ${tile(k.stocks_alerte, 'Stocks sous le seuil', '#/stocks?alerte=1', 'teal', 'stocks')}
+   </div>
    <div class="kpis">
     ${kpi(k.equipements, 'Équipements suivis', '#/equipements', 'mag')}
     ${kpi(k.pedagogique, 'Pédagogiques', '#/equipements?domaine=pedagogique')}
     ${kpi(k.batiment, 'Bâtiment', '#/equipements?domaine=batiment')}
-    ${kpi(k.en_panne, 'En panne', '#/equipements?statut=en_panne', k.en_panne > 0 ? 'warn' : '')}
-    ${kpi(k.a_traiter, 'Demandes à traiter', '#/interventions?statut=demandee', k.a_traiter > 0 ? 'warn' : '')}
     ${kpi(k.ouvertes, 'Interventions ouvertes', '#/interventions')}
-    ${kpi(k.en_retard, 'Interventions en retard', '#/interventions', k.en_retard > 0 ? 'warn' : '')}
     ${can('valider') ? kpi(k.propositions, 'Propositions à valider', '#/validations', k.propositions > 0 ? 'warn' : '') : ''}
     ${kpi(k.preventif_du, 'Préventif à lancer', '#/preventif', k.preventif_du > 0 ? 'warn' : '')}
-    ${kpi(k.stocks_alerte, 'Stocks sous seuil', '#/stocks?alerte=1', k.stocks_alerte > 0 ? 'warn' : '')}
     ${kpi(k.terminees_30j, 'Terminées (30 j)', '#/interventions?statut=terminee')}
     ${kpi(k.duree_moyenne === null ? '—' : num(k.duree_moyenne) + ' h', 'Durée moyenne (90 j)', '#/interventions?statut=terminee')}
    </div>
@@ -301,6 +328,13 @@ async function vDashboard() {
      <div style="background:var(--line,#e5e5e5);border-radius:6px;height:12px;margin:.6rem 0;overflow:hidden"><div style="width:${Math.min(100, sto.pct)}%;height:100%;background:${sto.pct >= 90 ? '#c62828' : sto.pct >= 70 ? '#ef6c00' : '#2e7d32'}"></div></div>
      <b>${fmtSize(sto.utilise)}</b> utilisés sur ${fmtSize(sto.limite)} (${num(sto.pct)} %)<div class="small">${sto.documents} document(s) joint(s) · ${fmtSize(sto.documents_octets)}${sto.pct >= 70 ? ' · <b>Pensez à purger ou à passer à un stockage supérieur</b>' : ''}</div></div>` : ''}
    </div>`);
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    document.querySelectorAll('.tile b[data-count]').forEach((el) => {
+      const n = Number(el.dataset.count); if (!n) return; const t0 = performance.now();
+      const step = (t) => { const p = Math.min(1, (t - t0) / 700); el.textContent = Math.round(n * (1 - Math.pow(1 - p, 3))); if (p < 1) requestAnimationFrame(step); };
+      requestAnimationFrame(step);
+    });
+  }
 }
 
 /* ---------- Équipements ---------- */
