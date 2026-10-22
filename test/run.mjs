@@ -1,0 +1,176 @@
+import { execSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+mkdirSync("dist-test", { recursive: true });
+execSync("node scripts/build.mjs", { stdio: "inherit", env: { ...process.env, DB_SHIM: new URL("./shim.mjs", import.meta.url).pathname, EXTERNAL: "@electric-sql/pglite", OUT: "dist-test/index.mjs" } });
+process.env.JWT_SECRET = "x".repeat(40); process.env.SETUP_CODE = "code123"; process.env.DATABASE_URL = "pglite";
+const { default: app } = await import(new URL("../dist-test/index.mjs", import.meta.url));
+let pass = 0, failn = 0;
+const ck = (name, cond, extra) => { if (cond) pass++; else { failn++; console.log("FAIL", name, extra !== undefined ? JSON.stringify(extra) : ""); } };
+async function call(method, path, body, cookie, sandbox) {
+  const headers = { "content-type": "application/json", "x-requested-with": "gmao" };
+  if (cookie) headers.cookie = cookie;
+  if (sandbox) headers["x-sandbox"] = String(sandbox);
+  const r = await app.fetch(new Request("https://t.local" + path, { method, headers, body: body ? JSON.stringify(body) : undefined }));
+  const sc = r.headers.get("set-cookie");
+  let j = null; try { j = await r.clone().json(); } catch {}
+  return { s: r.status, j, ck: sc ? sc.split(";")[0] : null, r };
+}
+async function mk(adm, email, role, extra = {}) {
+  const r = await call("POST", "/api/users", { email, nom: role, role, password: "temporary-pw-1", ...extra }, adm);
+  ck("create " + email, r.s === 201, r.j);
+  let x = await call("POST", "/api/auth/login", { email, password: "temporary-pw-1" });
+  const c0 = x.ck;
+  x = await call("GET", "/api/equipements", null, c0); ck("must change " + email, x.s === 403);
+  x = await call("POST", "/api/auth/password", { current: "temporary-pw-1", next: "new-password-12" }, c0); ck("pw " + email, x.s === 200, x.j);
+  return { id: r.j.id, c: c0 };
+}
+
+// --- statique & santé
+let r = await call("GET", "/api/health"); ck("health", r.s === 200 && r.j.ok);
+let st = await app.fetch(new Request("https://t.local/")); ck("index servi", st.status === 200 && (await st.text()).includes("MARCEL") && st.headers.get("content-security-policy"));
+st = await app.fetch(new Request("https://t.local/app.js")); ck("app.js", st.status === 200 && st.headers.get("content-type").includes("javascript"));
+st = await app.fetch(new Request("https://t.local/e/PED-1")); ck("fallback SPA", st.status === 200);
+st = await app.fetch(new Request("https://t.local/nope.png")); ck("404 asset", st.status === 404);
+
+// --- setup
+r = await call("GET", "/api/setup"); ck("setup needed", r.j.needed === true);
+r = await call("POST", "/api/setup", { code: "bad", email: "a@b.fr", nom: "A", password: "longpassword1" }); ck("setup bad code", r.s === 403);
+r = await call("POST", "/api/setup", { code: "code123", email: "admin@test.fr", nom: "Admin", password: "longpassword1" }); ck("setup ok", r.s === 201, r.j);
+const adm = r.ck;
+r = await call("POST", "/api/setup", { code: "code123", email: "b@b.fr", nom: "B", password: "longpassword1" }); ck("setup closed", r.s === 403);
+r = await call("GET", "/api/auth/me", null, adm); ck("me caps admin", r.j.caps.includes("users") && r.j.sandbox === null, r.j);
+
+// --- comptes
+const pil = await mk(adm, "pil@t.fr", "pilote");
+const tec = await mk(adm, "tec@t.fr", "technicien");
+const usr = await mk(adm, "usr@t.fr", "utilisateur");
+const lec = await mk(adm, "lec@t.fr", "lecteur");
+const pre = await mk(adm, "pre@t.fr", "prestataire");
+const fo = await mk(adm, "fo@t.fr", "formateur", { perimetre: "pedagogique" });
+const gs = await mk(adm, "gs@t.fr", "pilote", { perimetre: "batiment" });
+r = await call("POST", "/api/users", { email: "x@t.fr", nom: "x", role: "inconnu", password: "temporary-pw-1" }, adm); ck("role invalide", r.s === 400);
+r = await call("POST", "/api/users", { email: "x@t.fr", nom: "x", role: "apprenant", password: "temporary-pw-1" }, adm); ck("apprenant sans sandbox", r.s === 400, r.j);
+
+// --- production
+r = await call("POST", "/api/lieux", { nom: "Atelier A", domaine: "pedagogique" }, pil.c); ck("lieu", r.s === 201, r.j); const lieu = r.j.id;
+r = await call("POST", "/api/equipements", { nom: "Cellule robot", domaine: "pedagogique", lieu_id: String(lieu), criticite: "haute" }, pil.c); ck("equip ped", r.s === 201 && /^PED-/.test(r.j.code), r.j); const eq = r.j.id; const eqCode = r.j.code;
+r = await call("POST", "/api/equipements", { nom: "Chaudière", domaine: "batiment" }, pil.c); ck("equip bat", r.s === 201 && /^BAT-/.test(r.j.code), r.j); const eqB = r.j.id;
+r = await call("POST", "/api/equipements", { nom: "X", domaine: "pedagogique" }, usr.c); ck("user no equip", r.s === 403);
+r = await call("POST", "/api/equipements", { nom: "X", domaine: "pedagogique" }, tec.c); ck("technicien no equip", r.s === 403);
+r = await call("POST", "/api/equipements", { nom: "Y", domaine: "nimporte" }, pil.c); ck("bad enum", r.s === 400);
+r = await call("POST", "/api/stocks", { reference: "R1", designation: "Courroie", quantite: "10", seuil_alerte: "3", domaine: "pedagogique" }, pil.c); ck("stock", r.s === 201, r.j); const stk = r.j.id;
+
+// périmètres
+r = await call("GET", "/api/equipements", null, fo.c); ck("formateur voit ped seul", r.j.length === 1 && r.j[0].domaine === "pedagogique", r.j);
+r = await call("GET", "/api/equipements", null, gs.c); ck("gs voit bat seul", r.j.length === 1 && r.j[0].domaine === "batiment", r.j);
+r = await call("GET", "/api/equipements/" + eq, null, gs.c); ck("hors perimetre 404", r.s === 404);
+r = await call("POST", "/api/equipements", { nom: "Hors", domaine: "pedagogique" }, gs.c); ck("create hors perimetre", r.s === 403);
+r = await call("PUT", "/api/equipements/" + eq, { nom: "Hack" }, gs.c); ck("put hors perimetre", r.s === 404);
+r = await call("GET", "/api/stocks", null, gs.c); ck("stocks perimetre", r.j.length === 0);
+r = await call("GET", "/api/dashboard", null, gs.c); ck("dashboard perimetre", r.j.kpi.equipements === 1 && r.j.kpi.pedagogique === 0, r.j.kpi);
+
+// interventions & rôles
+r = await call("POST", "/api/interventions", { titre: "Bras bloqué", equipement_id: String(eq), priorite: "haute", statut: "terminee", assigne_id: pre.id }, usr.c); ck("demande utilisateur", r.s === 201 && r.j.statut === "demandee" && r.j.assigne_id === null && r.j.type === "curatif", r.j); const iv = r.j.id;
+r = await call("POST", "/api/interventions", { titre: "Planifiée", equipement_id: String(eq), assigne_id: pre.id, statut: "planifiee" }, tec.c); ck("technicien crée", r.s === 201, r.j); const iv2 = r.j.id;
+r = await call("GET", "/api/interventions", null, pre.c); ck("prestataire voit assignées", r.j.length === 1 && r.j[0].id === iv2, r.j);
+r = await call("GET", "/api/interventions/" + iv, null, pre.c); ck("prestataire 404 autre", r.s === 404);
+r = await call("GET", "/api/stocks", null, pre.c); ck("prestataire pas de stocks", r.s === 403);
+r = await call("GET", "/api/equipements", null, pre.c); ck("prestataire équipements liés", r.j.length === 1 && r.j[0].id === eq, r.j);
+r = await call("PUT", "/api/interventions/" + iv2, { statut: "terminee", duree_heures: "2", titre: "piraté", assigne_id: "" }, pre.c); ck("prestataire clôture (champs limités)", r.s === 200 && r.j.statut === "terminee" && r.j.titre === "Planifiée" && r.j.assigne_id === pre.id && r.j.date_cloture, r.j);
+r = await call("PUT", "/api/interventions/" + iv, { statut: "terminee" }, pre.c); ck("prestataire put autre", r.s === 404);
+r = await call("GET", "/api/dashboard", null, pre.c); ck("dashboard prestataire", r.s === 200 && r.j.kpi.stocks_alerte === 0 && r.j.kpi.equipements === 1, r.j.kpi);
+r = await call("POST", "/api/equipements", { nom: "Z", domaine: "batiment" }, lec.c); ck("lecteur lecture seule", r.s === 403);
+r = await call("GET", "/api/equipements", null, lec.c); ck("lecteur lit", r.s === 200 && r.j.length === 2);
+r = await call("GET", "/api/journal", null, lec.c); ck("lecteur journal", r.s === 200);
+r = await call("GET", "/api/journal", null, tec.c); ck("technicien pas de journal", r.s === 403);
+r = await call("GET", "/api/users", null, pil.c); ck("pilote pas users", r.s === 403);
+r = await call("DELETE", "/api/interventions/" + iv, null, pil.c); ck("pilote no delete", r.s === 403);
+r = await call("POST", `/api/interventions/${iv}/commentaires`, { texte: "ok" }, usr.c); ck("commentaire demandeur", r.s === 201);
+r = await call("POST", `/api/interventions/${iv2}/commentaires`, { texte: "x" }, usr.c); ck("utilisateur commente seulement les siennes", r.s === 403);
+r = await call("POST", `/api/stocks/${stk}/mouvement`, { delta: -4 }, tec.c); ck("technicien mouvement", r.s === 200 && Number(r.j.quantite) === 6, r.j);
+r = await call("POST", `/api/stocks/${stk}/mouvement`, { delta: -100 }, tec.c); ck("stock insuffisant", r.s === 409);
+r = await call("POST", `/api/interventions/${iv}/pieces`, { stock_id: stk, quantite: 4 }, tec.c); ck("pièces", r.s === 201, r.j);
+r = await call("GET", `/api/interventions/${iv}/detail`, null, usr.c); ck("détail", r.j.commentaires.length === 1 && r.j.pieces.length === 1, r.j);
+
+// QR
+r = await call("GET", "/api/equipements/par-code/" + encodeURIComponent(eqCode.toLowerCase()), null, usr.c); ck("par-code", r.s === 200 && r.j.id === eq, r.j);
+r = await call("GET", "/api/equipements/par-code/NOPE", null, usr.c); ck("par-code 404", r.s === 404);
+r = await call("GET", "/api/equipements/par-code/" + eqCode, null, gs.c); ck("par-code périmètre", r.s === 404);
+
+// préventif (+ génération auto au tableau de bord)
+r = await call("POST", "/api/plans", { titre: "Graissage", equipement_id: eq, periodicite_jours: 30, prochaine_date: "2026-10-01" }, pil.c); ck("plan", r.s === 201 && r.j.du === true, r.j);
+r = await call("GET", "/api/dashboard", null, pil.c); ck("auto-génération", r.s === 200, r.j);
+r = await call("GET", "/api/plans", null, pil.c); ck("plan avancé", r.j[0].du === false, r.j);
+r = await call("GET", "/api/interventions?type=preventif", null, pil.c); ck("préventive générée une fois", r.j.length === 1, r.j);
+r = await call("POST", "/api/plans/" + r.j[0].plan_id + "/generer", null, pil.c); ck("génération manuelle", r.s === 201 || r.s === 404, r.s);
+
+// verrouillage
+for (let i = 0; i < 5; i++) await call("POST", "/api/auth/login", { email: "lec@t.fr", password: "mauvais" });
+r = await call("POST", "/api/auth/login", { email: "lec@t.fr", password: "new-password-12" }); ck("compte verrouillé", r.s === 429, r.j);
+r = await call("PUT", "/api/users/" + lec.id, { deverrouiller: true }, adm); ck("déverrouillage", r.s === 200);
+r = await call("POST", "/api/auth/login", { email: "lec@t.fr", password: "new-password-12" }); ck("login après déverrouillage", r.s === 200, r.j);
+// expiration
+r = await call("PUT", "/api/users/" + usr.id, { expire_le: "2020-01-01" }, adm); ck("expire_le", r.s === 200);
+r = await call("GET", "/api/equipements", null, usr.c); ck("session expirée", r.s === 401);
+r = await call("POST", "/api/auth/login", { email: "usr@t.fr", password: "new-password-12" }); ck("login expiré", r.s === 401);
+
+// --- scénarios & bacs à sable
+const contenu = {
+  equipements: [{ ref: "r1", nom: "Robot TP", domaine: "pedagogique", marque: "Fanuc" }, { ref: "c1", nom: "Convoyeur TP", domaine: "pedagogique", statut: "en_panne" }],
+  stocks: [{ reference: "R1", designation: "Courroie TP", quantite: 5, seuil_alerte: 2 }],
+  interventions: [{ titre: "Convoyeur à l'arrêt", equipement: "c1", priorite: "haute", statut: "demandee" }],
+  plans: [{ titre: "Contrôle robot", equipement: "r1", periodicite_jours: 90, prochaine_date_jours: -5 }],
+};
+r = await call("POST", "/api/scenarios", { titre: "Panne convoyeur", niveau: "L2", contenu }, tec.c); ck("technicien no scenario", r.s === 403);
+r = await call("POST", "/api/scenarios", { titre: "Panne convoyeur", niveau: "L2", consignes: "Diagnostiquer", contenu }, fo.c); ck("scénario créé", r.s === 201, r.j); const sc = r.j.id;
+r = await call("POST", "/api/scenarios", { titre: "Mauvais", contenu: "{pas json" }, fo.c); ck("scénario json invalide", r.s === 400);
+r = await call("POST", "/api/sandboxes", { nom: "Groupe A", scenario_id: sc }, fo.c); ck("sandbox créé", r.s === 201, r.j); const sb = r.j.id;
+r = await call("POST", "/api/sandboxes", { nom: "Mauvais", scenario_id: 0, cloner: false }, usr.c); ck("utilisateur no sandbox", r.s === 401 || r.s === 403);
+r = await call("POST", "/api/sandboxes", { nom: "Clone prod", cloner: true }, adm); ck("sandbox clone", r.s === 201, r.j); const sbc = r.j.id;
+r = await call("GET", "/api/equipements", null, adm, sbc); ck("clone équipements", r.s === 200 && r.j.length === 2, r.j.length);
+r = await call("GET", "/api/equipements", null, adm); ck("production intacte", r.j.length === 2 && r.j.every((e) => !e.sandbox_id));
+r = await call("GET", "/api/plans", null, adm, sbc); ck("clone plans liés", r.j.length === 1 && r.j[0].equipement_id !== eq, r.j);
+r = await call("GET", "/api/equipements", null, fo.c, sbc); ck("formateur sur sandbox d'autrui", r.s === 403);
+r = await call("GET", "/api/equipements", null, fo.c, sb); ck("sandbox formateur", r.s === 200 && r.j.length === 2 && r.j.some((e) => e.nom === "Robot TP"), r.j);
+r = await call("GET", "/api/stocks", null, fo.c, sb); ck("stocks sandbox (réf. identique prod)", r.j.length === 1 && r.j[0].designation === "Courroie TP", r.j);
+r = await call("GET", "/api/interventions", null, fo.c, sb); ck("interventions sandbox", r.j.length === 1);
+r = await call("GET", "/api/plans", null, fo.c, sb); ck("plan sandbox en retard", r.j.length === 1 && r.j[0].du === true, r.j);
+// compte apprenant
+r = await call("POST", "/api/users", { email: "app1@t.fr", nom: "Lola", prenom: "A", password: "temporary-pw-1", sandbox_id: sb }, fo.c); ck("formateur crée apprenant", r.s === 201, r.j); const app1 = r.j.id;
+r = await call("POST", "/api/users", { email: "app2@t.fr", nom: "Zed", role: "admin", password: "temporary-pw-1", sandbox_id: sbc }, fo.c); ck("formateur sandbox d'autrui", r.s === 404, r.j);
+r = await call("GET", "/api/users", null, fo.c); ck("formateur ne voit que ses apprenants", r.j.length === 1 && r.j[0].role === "apprenant", r.j);
+r = await call("POST", "/api/auth/login", { email: "app1@t.fr", password: "temporary-pw-1" }); const ac0 = r.ck;
+r = await call("POST", "/api/auth/password", { current: "temporary-pw-1", next: "new-password-12" }, ac0); ck("apprenant pw", r.s === 200);
+const ap = ac0;
+r = await call("GET", "/api/auth/me", null, ap); ck("me apprenant", r.j.sandbox?.id === sb && r.j.caps.includes("eq.w") && !r.j.caps.includes("users"), r.j);
+r = await call("GET", "/api/equipements", null, ap); ck("apprenant voit sandbox", r.j.length === 2 && r.j.every((e) => e.sandbox_id === sb));
+r = await call("GET", "/api/equipements", null, ap, sbc); ck("header ignoré/refusé pour apprenant", r.s === 403 || (r.j.length === 2 && r.j.every((e) => e.sandbox_id === sb)));
+const e1 = (await call("GET", "/api/equipements", null, ap)).j.find((e) => e.nom === "Robot TP");
+r = await call("PUT", "/api/equipements/" + eq, { nom: "piraté" }, ap); ck("apprenant ne touche pas la prod", r.s === 404);
+r = await call("PUT", "/api/equipements/" + e1.id, { statut: "en_panne" }, ap); ck("apprenant modifie sandbox", r.s === 200);
+r = await call("POST", "/api/interventions", { titre: "Diag", equipement_id: eq }, ap); ck("lien vers équipement prod refusé", r.s === 400, r.j);
+r = await call("POST", "/api/interventions", { titre: "Diag robot", equipement_id: e1.id, statut: "en_cours", assigne_id: app1 }, ap); ck("apprenant crée intervention", r.s === 201 && r.j.sandbox_id === sb, r.j);
+r = await call("POST", "/api/equipements", { nom: "Mon équipement", domaine: "pedagogique" }, ap); ck("apprenant crée équipement sandbox", r.s === 201 && r.j.sandbox_id === sb);
+r = await call("GET", "/api/users", null, ap); ck("apprenant no users", r.s === 403);
+r = await call("GET", "/api/sandboxes", null, ap); ck("apprenant no sandboxes", r.s === 403);
+r = await call("GET", "/api/directory", null, ap); ck("annuaire sandbox", r.j.some((u) => u.id === app1) && !r.j.some((u) => u.id === pil.id), r.j);
+r = await call("GET", "/api/dashboard", null, ap); ck("dashboard sandbox", r.j.kpi.equipements === 3 && r.j.kpi.en_panne >= 1, r.j.kpi);
+r = await call("GET", "/api/journal", null, adm); ck("journal prod sans bruit sandbox", !r.j.some((j) => j.sandbox_id));
+r = await call("GET", `/api/sandboxes/${sb}/bilan`, null, fo.c); ck("bilan", r.s === 200 && r.j.apprenants[0].demandees === 1 && r.j.apprenants[0].actions >= 3, r.j);
+r = await call("GET", `/api/sandboxes/${sbc}/bilan`, null, fo.c); ck("bilan d'autrui", r.s === 404);
+r = await call("POST", `/api/sandboxes/${sb}/reset`, {}, fo.c); ck("reset", r.s === 200, r.j);
+r = await call("GET", "/api/equipements", null, ap); ck("reset ramène le scénario", r.j.length === 2 && r.j.every((e) => e.nom !== "Mon équipement"), r.j);
+r = await call("PUT", `/api/sandboxes/${sb}`, { actif: false }, fo.c); ck("désactivation", r.s === 200);
+r = await call("GET", "/api/equipements", null, ap); ck("sandbox inactif => refus", r.s === 403);
+r = await call("DELETE", `/api/sandboxes/${sb}`, null, fo.c); ck("suppression sandbox", r.s === 200);
+r = await call("POST", "/api/auth/login", { email: "app1@t.fr", password: "new-password-12" }); ck("apprenant supprimé", r.s === 401);
+r = await call("GET", "/api/equipements", null, adm); ck("prod toujours intacte", r.j.length === 2);
+r = await call("DELETE", `/api/sandboxes/${sbc}`, null, adm); ck("suppression clone", r.s === 200);
+
+// divers
+r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
+r = await call("DELETE", "/api/equipements/" + eqB, null, adm); ck("admin delete", r.s === 200);
+const bad = await app.fetch(new Request("https://t.local/api/equipements", { method: "POST", headers: { "content-type": "application/json", cookie: pil.c }, body: "{}" })); ck("csrf header", bad.status === 403);
+r = await call("GET", "/api/equipements"); ck("unauth 401", r.s === 401);
+console.log(`pass=${pass} fail=${failn}`);
+process.exit(failn ? 1 : 0);

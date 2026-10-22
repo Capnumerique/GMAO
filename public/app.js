@@ -1,0 +1,624 @@
+'use strict';
+/* MARCEL — GMAO ITII Picardie — interface (vanilla JS, sans dépendance) */
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const APP_NAME = 'MARCEL';
+const SIGLE = 'Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux';
+const S = { user: null, caps: [], sandbox: null, sb: null, dir: [], cats: [], lieux: [], csv: {} };
+const can = (c) => S.caps.includes(c);
+const store = {
+  get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { if (v === null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+S.sb = store.get('marcel_sb');
+
+async function api(path, method = 'GET', body) {
+  const res = await fetch('/api/' + path, {
+    method, credentials: 'same-origin',
+    headers: { 'content-type': 'application/json', 'x-requested-with': 'gmao', ...(S.sb ? { 'x-sandbox': S.sb } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* vide */ }
+  if (!res.ok) { const e = new Error((data && data.error) || 'Erreur ' + res.status); e.status = res.status; throw e; }
+  return data;
+}
+
+/* ---------- Libellés ---------- */
+const L = {
+  domaine: { pedagogique: 'Pédagogique', batiment: 'Bâtiment' },
+  statutEq: { en_service: 'En service', en_panne: 'En panne', en_maintenance: 'En maintenance', hors_service: 'Hors service' },
+  criticite: { faible: 'Faible', normale: 'Normale', haute: 'Haute', critique: 'Critique' },
+  type: { curatif: 'Curatif', preventif: 'Préventif', amelioration: 'Amélioration' },
+  priorite: { basse: 'Basse', normale: 'Normale', haute: 'Haute', urgente: 'Urgente' },
+  statutIn: { demandee: 'Demandée', planifiee: 'Planifiée', en_cours: 'En cours', terminee: 'Terminée', annulee: 'Annulée' },
+  stockType: { piece: 'Pièce détachée', matiere: 'Matière première', consommable: 'Consommable', outillage: 'Outillage' },
+  role: { admin: 'Administrateur', pilote: 'Pilote', technicien: 'Technicien', formateur: 'Formateur', apprenant: 'Apprenant', utilisateur: 'Utilisateur', lecteur: 'Lecteur', prestataire: 'Prestataire' },
+  perimetre: { tous: 'Tout le site', pedagogique: 'Pédagogique', batiment: 'Bâtiment' },
+};
+const BADGE = {
+  statutEq: { en_service: 'b-ok', en_panne: 'b-warn', en_maintenance: 'b-mag', hors_service: 'b-dark' },
+  statutIn: { terminee: 'b-ok', annulee: 'b-dark', en_cours: 'b-mag', demandee: 'b-warn', planifiee: '' },
+  priorite: { urgente: 'b-warn', haute: 'b-mag', normale: '', basse: '' },
+  criticite: { critique: 'b-warn', haute: 'b-mag', normale: '', faible: '' },
+  domaine: { pedagogique: 'b-ped', batiment: 'b-bat' },
+};
+const badge = (group, v) => v ? `<span class="badge ${(BADGE[group] || {})[v] || ''}">${esc((L[group] || {})[v] || v)}</span>` : '—';
+const fmtDate = (d) => { if (!d) return '—'; const m = String(d).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : esc(d); };
+const fmtDT = (d) => (d ? new Date(d).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+const dval = (d) => (d ? String(d).slice(0, 10) : '');
+const num = (n) => (n === null || n === undefined ? '—' : Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 }));
+const qs = (o) => Object.entries(o).filter(([, v]) => v !== '' && v !== null && v !== undefined).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+const entries = (o) => Object.entries(o);
+
+function toast(msg) {
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
+
+/* ---------- Modales & formulaires ---------- */
+function openModal(html, wide) {
+  $('#modal').innerHTML = `<div class="overlay"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
+}
+const closeModal = () => { stopScanSafe(); $('#modal').innerHTML = ''; };
+const stopScanSafe = () => { if (typeof stopScan === 'function') stopScan(); };
+const head = (title, extra = '') => `<div class="modalhead"><h2>${title}</h2>${extra}<button class="x" data-act="close" aria-label="Fermer">×</button></div>`;
+
+function fieldHtml(f, values) {
+  const v = values[f.k] ?? f.def ?? '';
+  const id = 'f_' + f.k;
+  const lab = `<label for="${id}">${esc(f.label)}${f.req ? ' <i>*</i>' : ''}</label>`;
+  const cls = 'field' + (f.full ? ' full' : '') + (f.type === 'checkbox' ? ' check' : '');
+  let input;
+  if (f.type === 'select') {
+    input = `<select id="${id}" name="${f.k}" ${f.req ? 'required' : ''}>${f.req ? '' : '<option value="">—</option>'}${f.options.map(([val, txt]) => `<option value="${esc(val)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(txt)}</option>`).join('')}</select>`;
+  } else if (f.type === 'textarea') {
+    input = `<textarea id="${id}" name="${f.k}" rows="3" ${f.req ? 'required' : ''}>${esc(v)}</textarea>`;
+  } else if (f.type === 'checkbox') {
+    return `<div class="${cls}"><input id="${id}" name="${f.k}" type="checkbox" ${v === true || v === 'true' ? 'checked' : ''}>${lab}</div>`;
+  } else {
+    const t = f.type || 'text';
+    input = `<input id="${id}" name="${f.k}" type="${t}" value="${esc(t === 'date' ? dval(v) : v)}" ${f.req ? 'required' : ''} ${t === 'number' ? 'step="any"' : ''} ${f.ph ? `placeholder="${esc(f.ph)}"` : ''} ${t === 'password' ? 'autocomplete="new-password"' : ''}>`;
+  }
+  return `<div class="${cls}">${lab}${input}${f.hint ? `<span class="small">${esc(f.hint)}</span>` : ''}</div>`;
+}
+
+function formModal({ title, fields, values = {}, submit = 'Enregistrer', onSubmit, note = '' }) {
+  openModal(`${head(esc(title))}${note ? `<p class="small">${esc(note)}</p>` : ''}
+    <form id="f" novalidate><div class="formgrid">${fields.map((f) => fieldHtml(f, values)).join('')}</div><div id="ferr"></div>
+    <div class="actions"><button type="button" class="btn sec" data-act="close">Annuler</button><button class="btn" type="submit">${esc(submit)}</button></div></form>`);
+  $('#f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button[type=submit]');
+    const data = {};
+    for (const f of fields) {
+      const el = e.target.elements[f.k];
+      data[f.k] = f.type === 'checkbox' ? el.checked : el.value;
+      if (f.req && data[f.k] === '') { $('#ferr').innerHTML = `<div class="err">Champ obligatoire : ${esc(f.label)}</div>`; return; }
+    }
+    btn.disabled = true;
+    try { await onSubmit(data); } catch (err) { $('#ferr').innerHTML = `<div class="err">${esc(err.message)}</div>`; btn.disabled = false; }
+  });
+  const first = $('#f input, #f select, #f textarea'); if (first) first.focus();
+}
+
+/* ---------- Composants ---------- */
+const view = (html) => { $('#view').innerHTML = html; };
+function table(cols, rows, rowAttr) {
+  if (!rows.length) return '<div class="tablewrap"><div class="empty">Aucun résultat.</div></div>';
+  return `<div class="tablewrap"><table><thead><tr>${cols.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr ${rowAttr ? rowAttr(r) : ''}>${cols.map((c) => `<td>${c.h ? c.h(r) : esc(r[c.k] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+const seg = (v, k, list) => `<div class="seg">${list.map(([val, lab]) => `<button type="button" class="${F[v][k] === val ? 'on' : ''}" data-act="seg" data-v="${v}" data-k="${k}" data-val="${val}">${esc(lab)}</button>`).join('')}</div>`;
+const sel = (v, k, map, ph) => `<select data-filter="${v}.${k}" aria-label="${esc(ph)}"><option value="">${esc(ph)}</option>${(Array.isArray(map) ? map : entries(map)).map(([val, lab]) => `<option value="${esc(val)}" ${F[v][k] === val ? 'selected' : ''}>${esc(lab)}</option>`).join('')}</select>`;
+const search = (v) => `<input type="search" placeholder="Rechercher…" value="${esc(F[v].q)}" data-filter="${v}.q" aria-label="Rechercher">`;
+
+function csvExport(name) {
+  const d = S.csv[name]; if (!d) return;
+  const cell = (x) => { let s = x === null || x === undefined ? '' : String(x); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const lines = [d.cols.map((c) => cell(c.label)).join(';'), ...d.rows.map((r) => d.cols.map((c) => cell(c.t ? c.t(r) : r[c.k])).join(';'))];
+  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `gmao-${name}-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); URL.revokeObjectURL(a.href);
+}
+
+/* ---------- QR codes ---------- */
+function qrSvg(code, size = 140) {
+  if (typeof qrcode !== 'function') return '';
+  try {
+    const q = qrcode(0, 'M'); q.addData(`${location.origin}/#/e/${encodeURIComponent(code)}`); q.make();
+    const svg = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+    return svg.replace('<svg', `<svg role="img" aria-label="QR code ${esc(code)}" style="width:${size}px;height:${size}px"`);
+  } catch { return ''; }
+}
+async function vLabels() {
+  const rows = await api('equipements?' + qs(F.eq));
+  view(`<div class="pagehead noprint"><h1>Étiquettes QR</h1><button class="btn" onclick="window.print()">Imprimer</button></div>
+   <div class="filters noprint">${seg('eq', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${search('eq')}<span class="small">${rows.length} étiquette(s) · à coller sur les équipements : un scan ouvre la fiche et permet de déclarer une panne.</span></div>
+   <div class="labels">${rows.map((e) => `<div class="label">${qrSvg(e.code, 110)}<b>${esc(e.code)}</b><span>${esc(e.nom)}</span><small>${esc(e.lieu || '')}</small></div>`).join('') || '<div class="empty">Aucun équipement.</div>'}</div>`);
+}
+let scanStream = null;
+async function scan() {
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices) {
+    return formModal({ title: 'Rechercher un équipement par code', fields: [{ k: 'code', label: 'Code (ex. PED-0001)', req: true }], submit: 'Ouvrir',
+      note: 'Le scan par caméra n’est pas disponible sur ce navigateur : utilisez l’appareil photo du téléphone sur le QR code, ou saisissez le code.',
+      onSubmit: async (d) => { closeModal(); await openByCode(d.code.trim()); } });
+  }
+  openModal(`${head('Scanner un QR code')}<video id="sv" playsinline muted style="width:100%;border-radius:10px;background:#000"></video><p class="small">Placez le QR code dans le cadre.</p>`);
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const v = $('#sv'); v.srcObject = scanStream; await v.play();
+    const det = new BarcodeDetector({ formats: ['qr_code'] });
+    const tick = async () => {
+      if (!scanStream) return;
+      try {
+        const r = await det.detect(v);
+        if (r.length) {
+          const m = String(r[0].rawValue).match(/#\/e\/([^\s]+)$/); const code = m ? decodeURIComponent(m[1]) : r[0].rawValue;
+          stopScan(); closeModal(); return openByCode(code);
+        }
+      } catch { /* image pas prête */ }
+      setTimeout(tick, 300);
+    };
+    tick();
+  } catch { stopScan(); closeModal(); toast('Caméra inaccessible'); }
+}
+function stopScan() { if (scanStream) { scanStream.getTracks().forEach((t) => t.stop()); scanStream = null; } }
+
+/* ---------- Référentiels ---------- */
+async function loadRefs() {
+  [S.dir, S.cats, S.lieux] = await Promise.all([api('directory'), api('categories'), api('lieux')]);
+}
+const dom = (d) => (d === 'batiment' ? 'Bât' : 'Péda');
+const catOpts = () => S.cats.map((c) => [c.id, `${dom(c.domaine)} · ${c.nom}`]);
+const lieuOpts = () => S.lieux.map((l) => [l.id, `${dom(l.domaine)} · ${l.nom}`]);
+const userOpts = () => S.dir.map((u) => [u.id, u.nom]);
+const eqOpts = async () => (await api('equipements')).map((e) => [e.id, `${e.code} · ${e.nom}`]);
+
+/* ---------- Filtres par vue ---------- */
+const DEFAULTS = {
+  eq: { domaine: '', statut: '', q: '' },
+  st: { domaine: '', type: '', alerte: '', q: '' },
+  iv: { statut: 'ouvertes', type: '', priorite: '', domaine: '', mine: '', q: '' },
+  pl: { domaine: '', q: '' },
+};
+const F = JSON.parse(JSON.stringify(DEFAULTS));
+const KEYS = { equipements: 'eq', stocks: 'st', interventions: 'iv', preventif: 'pl' };
+
+/* ---------- Écrans d'authentification ---------- */
+function authScreen(title, intro, fields, submit, onSubmit) {
+  $('#app').innerHTML = `<div class="authwrap"><div class="authcard"><img class="logo" src="/promeo.jpg" alt="UIMM Promeo — La Fabrique de l'Avenir">
+    <h1 style="margin-top:.25rem">${esc(title)}</h1><p class="small" style="text-align:center;margin-top:-.25rem"><b>${APP_NAME}</b> · GMAO ITII Picardie<br>${esc(SIGLE)}</p><p class="small">${esc(intro)}</p>
+    <form id="af" novalidate>${fields.map((f) => fieldHtml(f, {})).join('')}<div id="aerr"></div><button class="btn" style="width:100%;margin-top:.5rem" type="submit">${esc(submit)}</button></form></div></div>`;
+  $('#af').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const d = {}; for (const f of fields) d[f.k] = e.target.elements[f.k].value;
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try { await onSubmit(d); } catch (err) { $('#aerr').innerHTML = `<div class="err">${esc(err.message)}</div>`; btn.disabled = false; }
+  });
+  const first = $('#af input'); if (first) first.focus();
+}
+const loginScreen = () => authScreen('Connexion', 'GMAO — équipements pédagogiques et bâtiments', [
+  { k: 'email', label: 'Email', type: 'email', req: true }, { k: 'password', label: 'Mot de passe', type: 'password', req: true }], 'Se connecter',
+  async (d) => { await api('auth/login', 'POST', d); await boot(); });
+const setupScreen = () => authScreen('Initialisation', "Création du premier compte administrateur. Le code d'initialisation vous a été remis séparément.", [
+  { k: 'code', label: "Code d'initialisation", type: 'password', req: true }, { k: 'prenom', label: 'Prénom' }, { k: 'nom', label: 'Nom', req: true },
+  { k: 'email', label: 'Email', type: 'email', req: true }, { k: 'password', label: 'Mot de passe (10 caractères min.)', type: 'password', req: true }], 'Créer le compte administrateur',
+  async (d) => { await api('setup', 'POST', d); await boot(); });
+const pwScreen = () => authScreen('Nouveau mot de passe', 'Pour des raisons de sécurité, choisissez votre mot de passe personnel.', [
+  { k: 'current', label: 'Mot de passe actuel (temporaire)', type: 'password', req: true }, { k: 'next', label: 'Nouveau mot de passe (10 caractères min.)', type: 'password', req: true },
+  { k: 'again', label: 'Confirmer', type: 'password', req: true }], 'Enregistrer',
+  async (d) => { if (d.next !== d.again) throw new Error('Les deux mots de passe diffèrent'); await api('auth/password', 'POST', d); await boot(); });
+
+/* ---------- Coquille ---------- */
+const NAV = [
+  ['dashboard', 'Tableau de bord', () => true], ['equipements', 'Équipements', () => true], ['stocks', 'Stocks', () => !can('iv.own') || can('st.w')],
+  ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
+  ['referentiels', 'Lieux & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
+  ['bacs', 'Bacs à sable', () => can('sandbox'), 'Pédagogie'], ['scenarios', 'Scénarios', () => can('scenario')],
+  ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants'), 'Administration'], ['journal', 'Journal', () => can('journal')],
+];
+const allowed = (name) => { const n = NAV.find((x) => x[0] === name); return !!n && n[2](); };
+async function shell() {
+  const nav = NAV.filter((n) => n[2]());
+  let sbs = [];
+  if (can('sandbox')) { try { sbs = await api('sandboxes'); } catch { /* ignore */ } if (S.sb && !sbs.some((x) => String(x.id) === String(S.sb))) { S.sb = null; store.set('marcel_sb', null); } }
+  const sbSel = can('sandbox') ? `<select data-sbsel aria-label="Environnement"><option value="">Production</option>${sbs.filter((x) => x.actif).map((x) => `<option value="${x.id}" ${String(x.id) === String(S.sb) ? 'selected' : ''}>Bac : ${esc(x.nom)}</option>`).join('')}</select>` : '';
+  const banner = S.sandbox ? `<div class="sbbanner" role="status"><b>Bac à sable : ${esc(S.sandbox.nom)}</b> — données fictives, sans effet sur la production.${S.sandbox.consignes || S.sandbox.description ? ' <button class="btn sm sec" data-act="consignes">Consignes</button>' : ''}</div>` : '';
+  $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><b>${APP_NAME}</b><em>GMAO · ITII Picardie</em></a><div class="sp"></div>
+    <div class="userbox">${sbSel}<button data-act="scan" class="scanbtn" aria-label="Scanner un QR code">Scanner</button><span class="who">${esc(S.user.prenom)} ${esc(S.user.nom)} · <span class="badge b-mag">${esc(L.role[S.user.role])}</span></span>
+    <button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
+    <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${esc(l)}</a>`).join('')}</nav><main id="view"></main></div>
+    ${can('iv.c') || can('iv.w') ? '<button class="fab" data-act="iv-new" aria-label="Signaler un problème">+ Signaler</button>' : ''}`;
+}
+
+/* ---------- Routeur ---------- */
+let current = 'dashboard';
+const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, journal: vJournal };
+async function render() {
+  document.querySelectorAll('nav.side a').forEach((a) => a.classList.toggle('on', a.dataset.nav === current));
+  const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
+  try { await VIEWS[current](); }
+  catch (e) { if (e.status === 401) return boot(); view(`<div class="err">${esc(e.message)}</div>`); }
+  if (focusId) { const el = $(`[data-filter="${focusId}"]`); if (el) { el.focus(); if (el.setSelectionRange && el.type === 'search') { const n = el.value.length; try { el.setSelectionRange(n, n); } catch { /* ignore */ } } } }
+}
+async function openByCode(code) {
+  try { const r = await api('equipements/par-code/' + encodeURIComponent(code)); history.replaceState(null, '', '#/equipements'); await eqOpen(r.id); }
+  catch (e) { toast(e.message); }
+}
+function onHash() {
+  const raw = location.hash.replace(/^#\//, '') || 'dashboard';
+  const deep = raw.match(/^e\/(.+)$/);
+  if (deep) { current = 'equipements'; render().then(() => openByCode(decodeURIComponent(deep[1]))); return; }
+  const [name, query] = raw.split('?');
+  current = VIEWS[name] && allowed(name) ? name : 'dashboard';
+  const key = KEYS[current];
+  if (key) { F[key] = { ...DEFAULTS[key] }; for (const [k, v] of new URLSearchParams(query || '')) if (k in F[key]) F[key][k] = v; }
+  render();
+}
+window.addEventListener('hashchange', () => { if (S.user) onHash(); });
+
+/* ---------- Tableau de bord ---------- */
+async function vDashboard() {
+  const d = await api('dashboard'); const k = d.kpi;
+  const kpi = (n, label, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><b>${n ?? 0}</b><span>${esc(label)}</span></a>`;
+  view(`<div class="pagehead"><h1>Tableau de bord</h1><a class="btn" href="#/interventions">Interventions</a></div>
+   <div class="kpis">
+    ${kpi(k.equipements, 'Équipements suivis', '#/equipements', 'mag')}
+    ${kpi(k.pedagogique, 'Pédagogiques', '#/equipements?domaine=pedagogique')}
+    ${kpi(k.batiment, 'Bâtiment', '#/equipements?domaine=batiment')}
+    ${kpi(k.en_panne, 'En panne', '#/equipements?statut=en_panne', k.en_panne > 0 ? 'warn' : '')}
+    ${kpi(k.a_traiter, 'Demandes à traiter', '#/interventions?statut=demandee', k.a_traiter > 0 ? 'warn' : '')}
+    ${kpi(k.ouvertes, 'Interventions ouvertes', '#/interventions')}
+    ${kpi(k.en_retard, 'Interventions en retard', '#/interventions', k.en_retard > 0 ? 'warn' : '')}
+    ${kpi(k.preventif_du, 'Préventif à lancer', '#/preventif', k.preventif_du > 0 ? 'warn' : '')}
+    ${kpi(k.stocks_alerte, 'Stocks sous seuil', '#/stocks?alerte=1', k.stocks_alerte > 0 ? 'warn' : '')}
+    ${kpi(k.terminees_30j, 'Terminées (30 j)', '#/interventions?statut=terminee')}
+    ${kpi(k.duree_moyenne === null ? '—' : num(k.duree_moyenne) + ' h', 'Durée moyenne (90 j)', '#/interventions?statut=terminee')}
+   </div>
+   <div class="grid2">
+    <div class="card"><h2>Interventions prioritaires</h2>${table([
+      { label: 'Intervention', h: (r) => `${esc(r.titre)}<div class="small">${esc(r.equipement_nom || '—')}</div>` },
+      { label: 'Priorité', h: (r) => badge('priorite', r.priorite) }, { label: 'Statut', h: (r) => badge('statutIn', r.statut) },
+    ], d.interventions, (r) => `data-act="iv-open" data-id="${r.id}"`)}</div>
+    <div class="card"><h2>Stocks sous le seuil d'alerte</h2>${table([
+      { label: 'Article', h: (r) => `${esc(r.designation)}<div class="small">${esc(r.reference)}</div>` },
+      { label: 'Stock', h: (r) => `<span class="badge b-warn">${num(r.quantite)} ${esc(r.unite)}</span>` }, { label: 'Seuil', h: (r) => num(r.seuil_alerte) },
+    ], d.stocks, (r) => `data-act="st-open" data-id="${r.id}"`)}</div>
+    <div class="card"><h2>Préventif des 14 prochains jours</h2>${table([
+      { label: 'Plan', h: (r) => `${esc(r.titre)}<div class="small">${esc(r.equipement_code)} · ${esc(r.equipement_nom)}</div>` },
+      { label: 'Échéance', h: (r) => (r.du ? `<span class="badge b-warn">${fmtDate(r.prochaine_date)}</span>` : fmtDate(r.prochaine_date)) },
+    ], d.plans)}</div>
+   </div>`);
+}
+
+/* ---------- Équipements ---------- */
+const EQ_COLS = [
+  { label: 'Code', k: 'code' }, { label: 'Équipement', h: (r) => `<b>${esc(r.nom)}</b><div class="small">${esc([r.marque, r.modele].filter(Boolean).join(' '))}</div>`, t: (r) => r.nom },
+  { label: 'Domaine', h: (r) => badge('domaine', r.domaine), t: (r) => L.domaine[r.domaine] }, { label: 'Catégorie', k: 'categorie' }, { label: 'Lieu', k: 'lieu' },
+  { label: 'Statut', h: (r) => badge('statutEq', r.statut), t: (r) => L.statutEq[r.statut] }, { label: 'Criticité', h: (r) => badge('criticite', r.criticite), t: (r) => L.criticite[r.criticite] },
+];
+async function vEquipements() {
+  const f = F.eq; const rows = await api('equipements?' + qs(f));
+  S.csv.eq = { cols: EQ_COLS, rows };
+  view(`<div class="pagehead"><h1>Équipements</h1>${can('eq.w') ? '<button class="btn" data-act="eq-new">+ Nouvel équipement</button>' : ''}<button class="btn sec" data-act="csv" data-n="eq">Export CSV</button></div>
+   <div class="filters">${seg('eq', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${sel('eq', 'statut', L.statutEq, 'Tous statuts')}${search('eq')}<span class="small">${rows.length} équipement(s)</span></div>
+   ${table(EQ_COLS, rows, (r) => `data-act="eq-open" data-id="${r.id}"`)}`);
+}
+function eqFields() {
+  return [
+    { k: 'nom', label: 'Nom', req: true }, { k: 'code', label: 'Code', hint: 'Laisser vide pour une génération automatique (PED-… / BAT-…)' },
+    { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) },
+    { k: 'categorie_id', label: 'Catégorie', type: 'select', options: catOpts() }, { k: 'lieu_id', label: 'Lieu', type: 'select', options: lieuOpts() },
+    { k: 'statut', label: 'Statut', type: 'select', req: true, def: 'en_service', options: entries(L.statutEq) },
+    { k: 'criticite', label: 'Criticité', type: 'select', req: true, def: 'normale', options: entries(L.criticite) },
+    { k: 'marque', label: 'Marque' }, { k: 'modele', label: 'Modèle' }, { k: 'numero_serie', label: 'N° de série' },
+    { k: 'date_mise_service', label: 'Mise en service', type: 'date' }, { k: 'responsable_id', label: 'Responsable', type: 'select', options: userOpts() },
+    { k: 'notes', label: 'Notes', type: 'textarea', full: true },
+  ];
+}
+async function eqOpen(id) {
+  const d = await api(`equipements/${id}/fiche`); const e = d.equipement;
+  openModal(`${head(`${esc(e.code)} · ${esc(e.nom)}`)}
+   <div>${badge('domaine', e.domaine)} ${badge('statutEq', e.statut)} ${badge('criticite', e.criticite)}</div>
+   <dl class="dl"><dt>Catégorie</dt><dd>${esc(e.categorie || '—')}</dd><dt>Lieu</dt><dd>${esc(e.lieu || '—')}</dd><dt>Marque / modèle</dt><dd>${esc([e.marque, e.modele].filter(Boolean).join(' ') || '—')}</dd>
+   <dt>N° de série</dt><dd>${esc(e.numero_serie || '—')}</dd><dt>Mise en service</dt><dd>${fmtDate(e.date_mise_service)}</dd><dt>Responsable</dt><dd>${esc(e.responsable || '—')}</dd><dt>Notes</dt><dd>${esc(e.notes || '—')}</dd></dl>
+   <div class="qrbox" title="QR code de l'équipement">${qrSvg(e.code)}<span class="small">${esc(e.code)}</span></div>
+   <div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${can('iv.c') || can('iv.w') ? `<button class="btn" data-act="iv-new" data-eq="${e.id}">Déclarer une intervention</button>` : ''}
+   ${can('eq.w') ? `<button class="btn sec" data-act="eq-edit" data-id="${e.id}">Modifier</button>` : ''}${can('pl.w') ? `<button class="btn sec" data-act="pl-new" data-eq="${e.id}">+ Plan préventif</button>` : ''}
+   ${can('del') ? `<button class="btn dng" data-act="eq-del" data-id="${e.id}">Supprimer</button>` : ''}</div>
+   <h3>Plans préventifs</h3>${table([{ label: 'Plan', k: 'titre' }, { label: 'Périodicité', h: (r) => `${r.periodicite_jours} j` }, { label: 'Prochaine', h: (r) => fmtDate(r.prochaine_date) }, { label: 'Actif', h: (r) => (r.actif ? 'Oui' : 'Non') }], d.plans)}
+   <h3 style="margin-top:1rem">Historique des interventions</h3>${table([{ label: '#', k: 'id' }, { label: 'Date', h: (r) => fmtDate(r.date_demande) }, { label: 'Titre', k: 'titre' }, { label: 'Type', h: (r) => esc(L.type[r.type]) }, { label: 'Statut', h: (r) => badge('statutIn', r.statut) }], d.interventions, (r) => `data-act="iv-open" data-id="${r.id}"`)}`, true);
+}
+async function eqForm(id) {
+  const cur = id ? await api('equipements/' + id) : {};
+  formModal({ title: id ? 'Modifier l’équipement' : 'Nouvel équipement', fields: eqFields(), values: cur,
+    onSubmit: async (d) => { if (id) await api('equipements/' + id, 'PUT', d); else await api('equipements', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+}
+
+/* ---------- Stocks ---------- */
+const ST_COLS = [
+  { label: 'Référence', k: 'reference' }, { label: 'Désignation', k: 'designation' }, { label: 'Type', h: (r) => esc(L.stockType[r.type]), t: (r) => L.stockType[r.type] },
+  { label: 'Domaine', h: (r) => badge('domaine', r.domaine), t: (r) => L.domaine[r.domaine] },
+  { label: 'Quantité', h: (r) => `<span class="badge ${r.alerte ? 'b-warn' : 'b-ok'}">${num(r.quantite)} ${esc(r.unite)}</span>`, t: (r) => r.quantite },
+  { label: 'Seuil', h: (r) => num(r.seuil_alerte), t: (r) => r.seuil_alerte }, { label: 'Emplacement', k: 'emplacement' }, { label: 'Fournisseur', k: 'fournisseur' },
+];
+async function vStocks() {
+  const f = F.st; const rows = await api('stocks?' + qs(f)); S.csv.st = { cols: ST_COLS, rows };
+  view(`<div class="pagehead"><h1>Stocks</h1>${can('st.w') ? '<button class="btn" data-act="st-new">+ Nouvel article</button>' : ''}<button class="btn sec" data-act="csv" data-n="st">Export CSV</button></div>
+   <div class="filters">${seg('st', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${sel('st', 'type', L.stockType, 'Tous types')}
+   ${sel('st', 'alerte', [['1', 'Sous le seuil']], 'Tous niveaux')}${search('st')}<span class="small">${rows.length} article(s)</span></div>
+   ${table(ST_COLS, rows, (r) => `data-act="st-open" data-id="${r.id}"`)}`);
+}
+function stFields() {
+  return [
+    { k: 'designation', label: 'Désignation', req: true }, { k: 'reference', label: 'Référence', req: true },
+    { k: 'type', label: 'Type', type: 'select', req: true, def: 'piece', options: entries(L.stockType) }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) },
+    { k: 'quantite', label: 'Quantité en stock', type: 'number', req: true, def: 0 }, { k: 'unite', label: 'Unité', req: true, def: 'u' },
+    { k: 'seuil_alerte', label: "Seuil d'alerte", type: 'number', def: 0, hint: '0 = pas d’alerte' }, { k: 'emplacement', label: 'Emplacement' },
+    { k: 'fournisseur', label: 'Fournisseur' }, { k: 'notes', label: 'Notes', type: 'textarea', full: true },
+  ];
+}
+async function stOpen(id) {
+  const [s, mv] = await Promise.all([api('stocks/' + id), api(`stocks/${id}/mouvements`)]);
+  openModal(`${head(`${esc(s.designation)}`)}<div>${badge('domaine', s.domaine)} <span class="badge">${esc(L.stockType[s.type])}</span> <span class="badge ${s.alerte ? 'b-warn' : 'b-ok'}">${num(s.quantite)} ${esc(s.unite)}</span></div>
+   <dl class="dl"><dt>Référence</dt><dd>${esc(s.reference)}</dd><dt>Seuil d'alerte</dt><dd>${num(s.seuil_alerte)}</dd><dt>Emplacement</dt><dd>${esc(s.emplacement || '—')}</dd><dt>Fournisseur</dt><dd>${esc(s.fournisseur || '—')}</dd><dt>Notes</dt><dd>${esc(s.notes || '—')}</dd></dl>
+   ${can('st.w') ? `<div class="card" style="margin-bottom:1rem"><h3>Mouvement de stock</h3><div class="filters" style="margin:0"><input id="mq" type="number" step="any" min="0" placeholder="Quantité" aria-label="Quantité"><input id="mm" placeholder="Motif (facultatif)" aria-label="Motif" style="flex:1">
+   <button class="btn sm" data-act="st-mv" data-id="${s.id}" data-sign="1">+ Entrée</button><button class="btn sec sm" data-act="st-mv" data-id="${s.id}" data-sign="-1">− Sortie</button></div></div>
+   <div class="actions" style="justify-content:flex-start;margin:0 0 1rem"><button class="btn sec" data-act="st-edit" data-id="${s.id}">Modifier la fiche</button>${can('del') ? `<button class="btn dng" data-act="st-del" data-id="${s.id}">Supprimer</button>` : ''}</div>` : ''}
+   <h3>Derniers mouvements</h3>${table([{ label: 'Date', h: (r) => fmtDT(r.created_at) }, { label: 'Quantité', h: (r) => `${r.delta > 0 ? '+' : ''}${num(r.delta)}` }, { label: 'Motif', k: 'motif' }, { label: 'Par', k: 'utilisateur' }], mv)}`, true);
+}
+async function stForm(id) {
+  const cur = id ? await api('stocks/' + id) : {};
+  formModal({ title: id ? 'Modifier l’article' : 'Nouvel article', fields: stFields(), values: cur, note: id ? 'Une modification de quantité est enregistrée comme « correction de fiche » dans l’historique.' : '',
+    onSubmit: async (d) => { if (id) await api('stocks/' + id, 'PUT', d); else await api('stocks', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+}
+
+/* ---------- Interventions ---------- */
+const IV_COLS = [
+  { label: '#', k: 'id' }, { label: 'Date', h: (r) => fmtDate(r.date_demande), t: (r) => r.date_demande },
+  { label: 'Intervention', h: (r) => `<b>${esc(r.titre)}</b><div class="small">${esc(r.equipement_code ? `${r.equipement_code} · ${r.equipement_nom}` : 'Sans équipement')}</div>`, t: (r) => r.titre },
+  { label: 'Type', h: (r) => esc(L.type[r.type]), t: (r) => L.type[r.type] }, { label: 'Priorité', h: (r) => badge('priorite', r.priorite), t: (r) => L.priorite[r.priorite] },
+  { label: 'Statut', h: (r) => badge('statutIn', r.statut) + (r.en_retard ? ' <span class="badge b-warn">En retard</span>' : ''), t: (r) => L.statutIn[r.statut] },
+  { label: 'Assigné à', k: 'assigne' }, { label: 'Prévue le', h: (r) => fmtDate(r.date_prevue), t: (r) => r.date_prevue },
+];
+async function vInterventions() {
+  const f = { ...F.iv }; const p = { ...f };
+  if (f.statut === 'ouvertes') { p.statut = ''; p.ouvertes = '1'; } else if (f.statut === 'toutes') p.statut = '';
+  const rows = await api('interventions?' + qs(p)); S.csv.iv = { cols: IV_COLS, rows };
+  view(`<div class="pagehead"><h1>Interventions</h1>${can('iv.w') || can('iv.c') ? `<button class="btn" data-act="iv-new">${can('iv.w') ? '+ Nouvelle intervention' : '+ Nouvelle demande'}</button>` : ''}<button class="btn sec" data-act="csv" data-n="iv">Export CSV</button></div>
+   <div class="filters">${seg('iv', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}
+   ${sel('iv', 'statut', [['ouvertes', 'Ouvertes'], ['toutes', 'Toutes'], ...entries(L.statutIn)], 'Statut').replace('<option value="">Statut</option>', '')}
+   ${sel('iv', 'type', L.type, 'Tous types')}${sel('iv', 'priorite', L.priorite, 'Toutes priorités')}${sel('iv', 'mine', [['1', 'Mes interventions']], 'Toutes')}${search('iv')}<span class="small">${rows.length} résultat(s)</span></div>
+   ${table(IV_COLS, rows, (r) => `data-act="iv-open" data-id="${r.id}"`)}`);
+}
+async function ivForm(id, eqId) {
+  const [eqs, cur] = await Promise.all([eqOpts(), id ? api('interventions/' + id) : Promise.resolve({ equipement_id: eqId || '' })]);
+  const base = [{ k: 'titre', label: 'Titre', req: true, full: true }, { k: 'equipement_id', label: 'Équipement concerné', type: 'select', options: eqs, full: true },
+    { k: 'priorite', label: 'Priorité', type: 'select', req: true, def: 'normale', options: entries(L.priorite) }];
+  const pil = can('iv.w') ? [{ k: 'type', label: 'Type', type: 'select', req: true, def: 'curatif', options: entries(L.type) }, { k: 'statut', label: 'Statut', type: 'select', req: true, def: 'planifiee', options: entries(L.statutIn) },
+    { k: 'assigne_id', label: 'Assigné à', type: 'select', options: userOpts() }, { k: 'date_prevue', label: 'Date prévue', type: 'date' }, { k: 'duree_heures', label: 'Durée (heures)', type: 'number' }] : [];
+  formModal({ title: id ? `Modifier l’intervention #${id}` : can('iv.w') ? 'Nouvelle intervention' : 'Nouvelle demande d’intervention',
+    fields: [...base, ...pil, { k: 'description', label: 'Description', type: 'textarea', full: true }], values: cur,
+    onSubmit: async (d) => { if (id) await api('interventions/' + id, 'PUT', d); else await api('interventions', 'POST', d); closeModal(); toast(id ? 'Enregistré' : 'Demande enregistrée'); render(); } });
+}
+const NEXT = { demandee: [['planifiee', 'Planifier'], ['en_cours', 'Démarrer'], ['annulee', 'Annuler']], planifiee: [['en_cours', 'Démarrer'], ['terminee', 'Terminer'], ['annulee', 'Annuler']], en_cours: [['terminee', 'Terminer'], ['annulee', 'Annuler']], terminee: [['en_cours', 'Rouvrir']], annulee: [['demandee', 'Rouvrir']] };
+async function ivOpen(id) {
+  const d = await api(`interventions/${id}/detail`); const i = d.intervention;
+  const wr = can('iv.w'); const own = can('iv.own') && i.assigne_id === S.user.id;
+  const stocks = wr ? await api('stocks') : [];
+  openModal(`${head(`#${i.id} · ${esc(i.titre)}`)}
+   <div>${badge('statutIn', i.statut)} ${badge('priorite', i.priorite)} <span class="badge">${esc(L.type[i.type])}</span> ${i.domaine ? badge('domaine', i.domaine) : ''} ${i.en_retard ? '<span class="badge b-warn">En retard</span>' : ''}</div>
+   <dl class="dl"><dt>Équipement</dt><dd>${esc(i.equipement_code ? `${i.equipement_code} · ${i.equipement_nom}` : '—')}</dd><dt>Demandeur</dt><dd>${esc(i.demandeur || '—')} · ${fmtDate(i.date_demande)}</dd>
+   <dt>Assigné à</dt><dd>${esc(i.assigne || '—')}</dd><dt>Date prévue</dt><dd>${fmtDate(i.date_prevue)}</dd><dt>Clôture</dt><dd>${i.date_cloture ? fmtDT(i.date_cloture) : '—'}${i.duree_heures ? ` · ${num(i.duree_heures)} h` : ''}</dd>
+   <dt>Description</dt><dd>${esc(i.description || '—')}</dd>${i.commentaire_cloture ? `<dt>Compte rendu</dt><dd>${esc(i.commentaire_cloture)}</dd>` : ''}</dl>
+   ${wr || own ? `<div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${NEXT[i.statut].map(([s, l]) => `<button class="btn ${s === 'annulee' ? 'dng' : ''}" data-act="iv-status" data-id="${i.id}" data-s="${s}">${l}</button>`).join('')}${wr ? `<button class="btn sec" data-act="iv-edit" data-id="${i.id}">Modifier</button>` : ''}${can('del') ? `<button class="btn dng" data-act="iv-del" data-id="${i.id}">Supprimer</button>` : ''}</div>` : ''}
+   <h3>Pièces et matières consommées</h3>${table([{ label: 'Référence', k: 'reference' }, { label: 'Désignation', k: 'designation' }, { label: 'Quantité', h: (r) => `${num(-r.delta)} ${esc(r.unite)}` }], d.pieces)}
+   ${wr ? `<div class="filters" style="margin-top:.5rem"><select id="ps" aria-label="Article">${stocks.map((s) => `<option value="${s.id}">${esc(s.designation)} (${num(s.quantite)} ${esc(s.unite)})</option>`).join('')}</select><input id="pq" type="number" min="0" step="any" placeholder="Quantité" aria-label="Quantité" style="width:110px"><button class="btn sm" data-act="iv-piece" data-id="${i.id}">Consommer</button></div>` : ''}
+   <h3 style="margin-top:1rem">Suivi</h3>${d.commentaires.map((c) => `<div class="comment"><div class="small">${esc(c.auteur || '—')} · ${fmtDT(c.created_at)}</div>${esc(c.texte)}</div>`).join('') || '<p class="small">Aucun commentaire.</p>'}
+   ${wr || own || (can('iv.c') && i.demandeur_id === S.user.id) ? `<div class="filters" style="margin-top:.5rem"><input id="cm" placeholder="Ajouter un commentaire…" style="flex:1" aria-label="Commentaire"><button class="btn sm" data-act="iv-comment" data-id="${i.id}">Envoyer</button></div>` : ''}`, true);
+}
+
+/* ---------- Préventif ---------- */
+async function vPreventif() {
+  const f = F.pl; const rows = await api('plans?' + qs(f));
+  const cols = [{ label: 'Plan', h: (r) => `<b>${esc(r.titre)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Équipement', h: (r) => `${esc(r.equipement_code)} · ${esc(r.equipement_nom)}` },
+    { label: 'Périodicité', h: (r) => `${r.periodicite_jours} j` }, { label: 'Prochaine échéance', h: (r) => (r.du ? `<span class="badge b-warn">${fmtDate(r.prochaine_date)}</span>` : fmtDate(r.prochaine_date)) },
+    { label: 'Assigné à', k: 'assigne' }, { label: 'Actif', h: (r) => (r.actif ? 'Oui' : 'Non') },
+    ...(can('pl.w') ? [{ label: '', h: (r) => `<button class="btn sm" data-act="pl-gen" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Générer</button> <button class="btn sec sm" data-act="pl-edit" data-id="${r.id}">Modifier</button>${can('pl.w') ? ` <button class="btn dng sm" data-act="pl-del" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
+  view(`<div class="pagehead"><h1>Maintenance préventive</h1>${can('pl.w') ? '<button class="btn sec" data-act="pl-gen-all">Générer les échéances dues</button><button class="btn" data-act="pl-new">+ Nouveau plan</button>' : ''}</div>
+   <div class="filters">${seg('pl', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${search('pl')}</div>${table(cols, rows)}`);
+}
+async function plForm(id, eqId) {
+  const [eqs, cur] = await Promise.all([eqOpts(), id ? api('plans/' + id) : Promise.resolve({ equipement_id: eqId || '', actif: true })]);
+  formModal({ title: id ? 'Modifier le plan' : 'Nouveau plan préventif', values: cur, fields: [
+    { k: 'titre', label: 'Intitulé', req: true, full: true }, { k: 'equipement_id', label: 'Équipement', type: 'select', req: true, options: eqs, full: true },
+    { k: 'periodicite_jours', label: 'Périodicité (jours)', type: 'number', req: true }, { k: 'prochaine_date', label: 'Prochaine échéance', type: 'date', req: true },
+    { k: 'assigne_id', label: 'Assigné à', type: 'select', options: userOpts() }, { k: 'actif', label: 'Plan actif', type: 'checkbox' },
+    { k: 'description', label: 'Gamme / consignes', type: 'textarea', full: true }],
+  onSubmit: async (d) => { if (id) await api('plans/' + id, 'PUT', d); else await api('plans', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+}
+
+/* ---------- Référentiels ---------- */
+async function vReferentiels() {
+  await loadRefs();
+  const lc = [{ label: 'Lieu', k: 'nom' }, { label: 'Domaine', h: (r) => badge('domaine', r.domaine) }, { label: 'Rattaché à', k: 'parent' }, { label: 'Notes', k: 'notes' },
+    ...(can('ref.w') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="ref-edit" data-t="lieux" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="lieux" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
+  const cc = [{ label: 'Catégorie', k: 'nom' }, { label: 'Domaine', h: (r) => badge('domaine', r.domaine) },
+    ...(can('ref.w') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="ref-edit" data-t="categories" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="categories" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
+  view(`<div class="pagehead"><h1>Lieux & catégories</h1></div><div class="grid2">
+   <div><div class="pagehead"><h2 style="flex:1;margin:0">Lieux</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="lieux">+ Lieu</button>' : ''}</div>${table(lc, S.lieux)}</div>
+   <div><div class="pagehead"><h2 style="flex:1;margin:0">Catégories</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="categories">+ Catégorie</button>' : ''}</div>${table(cc, S.cats)}</div></div>`);
+}
+function refForm(t, id) {
+  const cur = id ? (t === 'lieux' ? S.lieux : S.cats).find((x) => x.id === Number(id)) || {} : {};
+  const fields = t === 'lieux'
+    ? [{ k: 'nom', label: 'Nom', req: true }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) },
+      { k: 'parent_id', label: 'Rattaché à', type: 'select', options: lieuOpts().filter(([v]) => String(v) !== String(id)) }, { k: 'notes', label: 'Notes', type: 'textarea', full: true }]
+    : [{ k: 'nom', label: 'Nom', req: true }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) }];
+  formModal({ title: (id ? 'Modifier ' : 'Ajouter ') + (t === 'lieux' ? 'un lieu' : 'une catégorie'), fields, values: cur,
+    onSubmit: async (d) => { if (id) await api(`${t}/${id}`, 'PUT', d); else await api(t, 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+}
+
+/* ---------- Utilisateurs ---------- */
+const ROLE_HELP = {
+  admin: 'tout, y compris comptes, suppressions et journal', pilote: 'crée et modifie équipements, stocks, plans, interventions et référentiels', technicien: 'traite les interventions et les stocks',
+  formateur: 'comme pilote sur son périmètre, plus bacs à sable, scénarios et comptes apprenants', apprenant: 'travaille uniquement dans son bac à sable', utilisateur: 'consulte, déclare des demandes et commente les siennes',
+  lecteur: 'consultation seule, journal inclus', prestataire: 'voit et clôture uniquement les interventions qui lui sont assignées',
+};
+async function vUsers() {
+  const [rows, sbs] = await Promise.all([api('users'), can('apprenants') ? api('sandboxes') : Promise.resolve([]), loadRefs()]);
+  S.users = rows; S.sbList = sbs;
+  const sbName = (id) => (sbs.find((x) => x.id === id) || {}).nom;
+  const cols = [{ label: 'Nom', h: (r) => `<b>${esc(r.prenom)} ${esc(r.nom)}</b>` }, { label: 'Email', k: 'email' }, { label: 'Rôle', h: (r) => `<span class="badge b-mag">${esc(L.role[r.role])}</span>` },
+    { label: 'Périmètre', h: (r) => (r.role === 'apprenant' ? esc(sbName(r.sandbox_id) || '—') : esc(L.perimetre[r.perimetre] || r.perimetre)) },
+    { label: 'Statut', h: (r) => (r.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Désactivé</span>') + (r.verrouille ? ' <span class="badge b-warn">Verrouillé</span>' : '') + (r.must_change_password ? ' <span class="badge">Mot de passe temporaire</span>' : '') + (r.expire_le ? ` <span class="badge">Expire le ${fmtDate(r.expire_le)}</span>` : '') },
+    { label: 'Dernière connexion', h: (r) => fmtDT(r.last_login) },
+    { label: '', h: (r) => `<button class="btn sec sm" data-act="us-edit" data-id="${r.id}">Modifier</button>${r.id !== S.user.id ? ` <button class="btn dng sm" data-act="us-del" data-id="${r.id}">Suppr.</button>` : ''}` }];
+  view(`<div class="pagehead"><h1>${can('users') ? 'Utilisateurs' : 'Mes apprenants'}</h1><button class="btn" data-act="us-new">+ ${can('users') ? 'Nouvel utilisateur' : 'Nouvel apprenant'}</button></div>
+   ${can('users') ? `<div class="card" style="margin-bottom:1rem"><b>Profils.</b><ul class="rolehelp">${Object.entries(ROLE_HELP).map(([r, h]) => `<li><span class="badge b-mag">${esc(L.role[r])}</span> ${esc(h)}</li>`).join('')}</ul><span class="small">Le périmètre (pédagogique / bâtiment) limite ce qu’un compte voit et modifie. L’expiration désactive automatiquement les comptes temporaires (stagiaires, prestataires). Après 5 mots de passe erronés, le compte est verrouillé 15 minutes.</span></div>` : ''}${table(cols, rows)}`);
+}
+function usForm(id) {
+  const adm = can('users');
+  const cur = id ? S.users.find((u) => u.id === Number(id)) : { role: adm ? 'utilisateur' : 'apprenant', perimetre: 'tous' };
+  const sbOpts = (S.sbList || []).map((x) => [x.id, x.nom]);
+  formModal({ title: id ? 'Modifier le compte' : adm ? 'Nouvel utilisateur' : 'Nouvel apprenant', values: { ...cur, expire_le: cur.expire_le },
+    note: id ? 'Renseigner un mot de passe réinitialise le compte (changement exigé à la prochaine connexion).' : 'Le mot de passe est temporaire : la personne devra le changer à sa première connexion.',
+    fields: [{ k: 'prenom', label: 'Prénom' }, { k: 'nom', label: 'Nom', req: true }, { k: 'email', label: 'Email', type: 'email', req: true },
+      ...(adm ? [{ k: 'role', label: 'Profil', type: 'select', req: true, options: entries(L.role) }, { k: 'perimetre', label: 'Périmètre', type: 'select', req: true, options: entries(L.perimetre) }] : []),
+      { k: 'sandbox_id', label: 'Bac à sable (apprenants)', type: 'select', req: !adm, options: sbOpts, hint: adm ? 'Obligatoire pour le profil Apprenant' : '' },
+      { k: 'expire_le', label: 'Expiration du compte', type: 'date', hint: 'Facultatif' },
+      ...(id ? [{ k: 'actif', label: 'Compte actif', type: 'checkbox' }, { k: 'deverrouiller', label: 'Déverrouiller le compte', type: 'checkbox' }] : []),
+      { k: 'password', label: id ? 'Nouveau mot de passe (facultatif)' : 'Mot de passe temporaire (10 car. min.)', type: 'password', req: !id }],
+    onSubmit: async (d) => { if (id) { if (!d.password) delete d.password; if (!d.deverrouiller) delete d.deverrouiller; await api('users/' + id, 'PUT', d); } else await api('users', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+}
+
+/* ---------- Bacs à sable & scénarios (pédagogie) ---------- */
+async function vSandboxes() {
+  const rows = await api('sandboxes'); S.sbRows = rows;
+  const cols = [{ label: 'Bac à sable', h: (r) => `<b>${esc(r.nom)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Scénario', h: (r) => esc(r.scenario || (r.cloner ? 'Copie du parc réel' : '—')) },
+    { label: 'Formateur', k: 'formateur' }, { label: 'Apprenants', k: 'apprenants' }, { label: 'Équip. / interv.', h: (r) => `${r.equipements} / ${r.interventions}` },
+    { label: 'État', h: (r) => (r.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Désactivé</span>') },
+    { label: '', h: (r) => `<button class="btn sm" data-act="sb-open" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Ouvrir</button> <button class="btn sec sm" data-act="sb-bilan" data-id="${r.id}">Bilan</button> <button class="btn sec sm" data-act="sb-reset" data-id="${r.id}">Réinitialiser</button> <button class="btn sec sm" data-act="sb-toggle" data-id="${r.id}">${r.actif ? 'Désactiver' : 'Activer'}</button> <button class="btn dng sm" data-act="sb-del" data-id="${r.id}">Suppr.</button>` }];
+  view(`<div class="pagehead"><h1>Bacs à sable</h1><button class="btn" data-act="sb-new">+ Nouveau bac à sable</button></div>
+   <div class="card" style="margin-bottom:1rem">Un bac à sable est une copie <b>isolée</b> du parc, avec ses propres équipements, stocks, interventions et plans. Les apprenants y ont tous les droits sans jamais toucher la production. « Ouvrir » vous y place pour préparer ou corriger ; « Réinitialiser » restaure le scénario de départ.</div>${table(cols, rows)}`);
+}
+async function sbForm() {
+  const scs = await api('scenarios');
+  formModal({ title: 'Nouveau bac à sable', fields: [{ k: 'nom', label: 'Nom (ex. Groupe A — panne convoyeur)', req: true, full: true },
+    { k: 'scenario_id', label: 'Scénario de départ', type: 'select', options: scs.map((s) => [s.id, `${s.titre}${s.niveau ? ' · ' + s.niveau : ''}`]) },
+    { k: 'cloner', label: 'Copier aussi le parc réel (équipements, stocks, plans)', type: 'checkbox' }, { k: 'description', label: 'Description', type: 'textarea', full: true }],
+  onSubmit: async (d) => { await api('sandboxes', 'POST', d); closeModal(); toast('Bac à sable créé'); await shell(); onHash(); } });
+}
+async function sbBilan(id) {
+  const d = await api(`sandboxes/${id}/bilan`);
+  openModal(`${head('Bilan · ' + esc(d.sandbox.nom))}${table([{ label: 'Apprenant', k: 'nom' }, { label: 'Demandes', k: 'demandees' }, { label: 'Assignées', k: 'assignees' }, { label: 'Terminées', k: 'terminees' }, { label: 'Commentaires', k: 'commentaires' }, { label: 'Actions', k: 'actions' }, { label: 'Dernière connexion', h: (r) => fmtDT(r.last_login) }], d.apprenants)}
+   <div class="actions"><button class="btn sec" data-act="close">Fermer</button></div>`, true);
+}
+const SC_TEMPLATE = {
+  equipements: [{ ref: 'robot', nom: 'Cellule robot', domaine: 'pedagogique', marque: 'Fanuc', statut: 'en_service' }, { ref: 'conv', nom: 'Convoyeur', domaine: 'pedagogique', statut: 'en_panne', criticite: 'haute' }],
+  stocks: [{ reference: 'COUR-01', designation: 'Courroie convoyeur', type: 'piece', quantite: 4, seuil_alerte: 2, unite: 'u' }],
+  interventions: [{ titre: 'Convoyeur à l’arrêt', description: 'Le tapis ne démarre plus', equipement: 'conv', priorite: 'haute', statut: 'demandee', date_prevue_jours: 2 }],
+  plans: [{ titre: 'Contrôle du robot', equipement: 'robot', periodicite_jours: 90, prochaine_date_jours: -3 }],
+};
+async function vScenarios() {
+  const rows = await api('scenarios'); S.scRows = rows;
+  const count = (c) => ['equipements', 'stocks', 'interventions', 'plans'].map((k) => `${(c[k] || []).length} ${k}`).join(' · ');
+  view(`<div class="pagehead"><h1>Scénarios pédagogiques</h1><button class="btn" data-act="sc-new">+ Nouveau scénario</button></div>
+   <div class="card" style="margin-bottom:1rem">Un scénario décrit le jeu de données de départ d’un bac à sable (équipements, stocks, interventions, plans) et les consignes données aux apprenants. Les dates sont relatives (« +2 » = dans 2 jours, « −3 » = en retard de 3 jours).</div>
+   ${table([{ label: 'Scénario', h: (r) => `<b>${esc(r.titre)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Niveau', k: 'niveau' }, { label: 'Contenu', h: (r) => `<span class="small">${esc(count(r.contenu || {}))}</span>` },
+     { label: '', h: (r) => `<button class="btn sec sm" data-act="sc-edit" data-id="${r.id}">${can('users') || r.auteur_id === S.user.id ? 'Modifier' : 'Voir'}</button>${can('users') || r.auteur_id === S.user.id ? ` <button class="btn dng sm" data-act="sc-del" data-id="${r.id}">Suppr.</button>` : ''}` }], rows)}`);
+}
+function scForm(id) {
+  const cur = id ? S.scRows.find((x) => x.id === Number(id)) : { contenu: SC_TEMPLATE };
+  formModal({ title: id ? 'Modifier le scénario' : 'Nouveau scénario', values: { ...cur, contenu: JSON.stringify(cur.contenu, null, 2) },
+    fields: [{ k: 'titre', label: 'Titre', req: true }, { k: 'niveau', label: 'Niveau / public (ex. L3, ING1)' }, { k: 'description', label: 'Description', type: 'textarea', full: true },
+      { k: 'consignes', label: 'Consignes pour les apprenants', type: 'textarea', full: true },
+      { k: 'contenu', label: 'Contenu (JSON : equipements, stocks, interventions, plans)', type: 'textarea', full: true, req: true }],
+    onSubmit: async (d) => { if (id) await api('scenarios/' + id, 'PUT', d); else await api('scenarios', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+}
+
+async function vJournal() {
+  const rows = await api('journal');
+  view(`<div class="pagehead"><h1>Journal d’activité</h1></div><p class="small">300 dernières actions.</p>${table([{ label: 'Date', h: (r) => fmtDT(r.created_at) }, { label: 'Utilisateur', k: 'utilisateur' }, { label: 'Action', k: 'action' }, { label: 'Objet', h: (r) => `${esc(r.entite)}${r.entite_id ? ' #' + r.entite_id : ''}` }, { label: 'Détail', k: 'detail' }], rows)}`);
+}
+
+/* ---------- Actions (délégation d'événements) ---------- */
+const askDel = (what) => confirm(`Supprimer définitivement ${what} ?`);
+const A = {
+  close: () => closeModal(),
+  logout: async () => { await api('auth/logout', 'POST'); S.user = null; location.hash = ''; await boot(); },
+  pw: () => formModal({ title: 'Changer mon mot de passe', fields: [{ k: 'current', label: 'Mot de passe actuel', type: 'password', req: true }, { k: 'next', label: 'Nouveau mot de passe (10 caractères min.)', type: 'password', req: true }, { k: 'again', label: 'Confirmer', type: 'password', req: true }],
+    onSubmit: async (d) => { if (d.next !== d.again) throw new Error('Les deux mots de passe diffèrent'); await api('auth/password', 'POST', d); closeModal(); toast('Mot de passe modifié'); } }),
+  seg: (d) => { F[d.v][d.k] = d.val; render(); },
+  csv: (d) => csvExport(d.n),
+  'eq-new': () => eqForm(), 'eq-open': (d) => eqOpen(d.id), 'eq-edit': (d) => eqForm(d.id),
+  'eq-del': async (d) => { if (askDel('cet équipement (ses interventions sont conservées)')) { await api('equipements/' + d.id, 'DELETE'); closeModal(); toast('Supprimé'); render(); } },
+  'st-new': () => stForm(), 'st-open': (d) => stOpen(d.id), 'st-edit': (d) => stForm(d.id),
+  'st-del': async (d) => { if (askDel('cet article')) { await api('stocks/' + d.id, 'DELETE'); closeModal(); toast('Supprimé'); render(); } },
+  'st-mv': async (d) => {
+    const q = Number($('#mq').value.replace(',', '.')); if (!q || q <= 0) throw new Error('Saisissez une quantité positive');
+    await api(`stocks/${d.id}/mouvement`, 'POST', { delta: q * Number(d.sign), motif: $('#mm').value }); toast('Mouvement enregistré'); await stOpen(d.id); render();
+  },
+  'iv-new': (d) => ivForm(null, d.eq), 'iv-open': (d) => ivOpen(d.id), 'iv-edit': (d) => ivForm(d.id),
+  'iv-del': async (d) => { if (askDel('cette intervention')) { await api('interventions/' + d.id, 'DELETE'); closeModal(); toast('Supprimée'); render(); } },
+  'iv-status': async (d) => {
+    if (d.s === 'terminee') {
+      formModal({ title: `Clôturer l’intervention #${d.id}`, fields: [{ k: 'duree_heures', label: 'Durée passée (heures)', type: 'number' }, { k: 'commentaire_cloture', label: 'Compte rendu', type: 'textarea', full: true }],
+        onSubmit: async (v) => { await api('interventions/' + d.id, 'PUT', { ...v, statut: 'terminee' }); toast('Intervention clôturée'); await ivOpen(d.id); render(); } });
+    } else { await api('interventions/' + d.id, 'PUT', { statut: d.s }); await ivOpen(d.id); render(); }
+  },
+  'iv-comment': async (d) => { const t = $('#cm').value.trim(); if (!t) return; await api(`interventions/${d.id}/commentaires`, 'POST', { texte: t }); await ivOpen(d.id); },
+  'iv-piece': async (d) => { await api(`interventions/${d.id}/pieces`, 'POST', { stock_id: $('#ps').value, quantite: $('#pq').value }); toast('Consommation enregistrée'); await ivOpen(d.id); },
+  'pl-new': (d) => plForm(null, d.eq), 'pl-edit': (d) => plForm(d.id),
+  'pl-del': async (d) => { if (askDel('ce plan')) { await api('plans/' + d.id, 'DELETE'); render(); } },
+  'pl-gen': async (d) => { const r = await api(`plans/${d.id}/generer`, 'POST'); toast(`Intervention #${r.intervention_id} créée`); render(); },
+  'pl-gen-all': async () => { const r = await api('plans/generer-dus', 'POST'); toast(`${r.generees} intervention(s) générée(s)`); render(); },
+  'ref-new': (d) => refForm(d.t), 'ref-edit': (d) => refForm(d.t, d.id),
+  'ref-del': async (d) => { if (askDel('cet élément')) { await api(`${d.t}/${d.id}`, 'DELETE'); render(); } },
+  'us-new': () => usForm(), 'us-edit': (d) => usForm(d.id),
+  scan: () => scan(),
+  consignes: () => openModal(`${head('Consignes')}<h3>${esc(S.sandbox.nom)}</h3><p style="white-space:pre-wrap">${esc(S.sandbox.description || '')}</p><p style="white-space:pre-wrap">${esc(S.sandbox.consignes || '')}</p><div class="actions"><button class="btn" data-act="close">Compris</button></div>`),
+  'sb-new': () => sbForm(),
+  'sb-open': async (d) => { S.sb = d.id; store.set('marcel_sb', d.id); location.hash = '#/dashboard'; await boot(); },
+  'sb-bilan': (d) => sbBilan(d.id),
+  'sb-reset': async (d) => { if (confirm('Réinitialiser ce bac à sable ? Tout le travail des apprenants sera effacé et le scénario de départ restauré.')) { await api(`sandboxes/${d.id}/reset`, 'POST', {}); toast('Bac à sable réinitialisé'); render(); } },
+  'sb-toggle': async (d) => { const r = S.sbRows.find((x) => x.id === Number(d.id)); await api('sandboxes/' + d.id, 'PUT', { actif: !r.actif }); await shell(); onHash(); },
+  'sb-del': async (d) => { if (askDel('ce bac à sable, ses données et ses comptes apprenants')) { await api('sandboxes/' + d.id, 'DELETE'); if (String(S.sb) === String(d.id)) { S.sb = null; store.set('marcel_sb', null); await boot(); } else { await shell(); onHash(); } } },
+  'sc-new': () => scForm(), 'sc-edit': (d) => scForm(d.id),
+  'sc-del': async (d) => { if (askDel('ce scénario')) { await api('scenarios/' + d.id, 'DELETE'); render(); } },
+  'us-del': async (d) => { if (askDel('ce compte')) { await api('users/' + d.id, 'DELETE'); render(); } },
+};
+document.addEventListener('click', async (e) => {
+  if (e.target.classList && e.target.classList.contains('overlay')) return closeModal();
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const fn = A[el.dataset.act]; if (!fn) return;
+  try { await fn(el.dataset, el); } catch (err) { toast(err.message); if (err.status === 401) boot(); }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+function applyFilter(el) {
+  const [v, k] = el.dataset.filter.split('.');
+  let val = el.value;
+  if (v === 'iv' && k === 'statut' && val === '') val = 'ouvertes';
+  F[v][k] = val; render();
+}
+let timer;
+document.addEventListener('input', (e) => { const el = e.target; if (el.dataset && el.dataset.filter && el.type === 'search') { clearTimeout(timer); timer = setTimeout(() => applyFilter(el), 250); } });
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (el.dataset && el.dataset.filter && el.tagName === 'SELECT') applyFilter(el);
+  if (el.dataset && 'sbsel' in el.dataset) { S.sb = el.value || null; store.set('marcel_sb', S.sb); location.hash = '#/dashboard'; await boot(); }
+});
+
+/* ---------- Démarrage ---------- */
+async function boot() {
+  closeModal();
+  let me = null;
+  try { me = await api('auth/me'); }
+  catch (e) { if (e.status === 403 && S.sb) { S.sb = null; store.set('marcel_sb', null); try { me = await api('auth/me'); } catch { me = null; } } }
+  S.user = me ? me.user : null; S.caps = me ? me.caps : []; S.sandbox = me ? me.sandbox : null;
+  if (S.user && !can('sandbox')) { S.sb = null; store.set('marcel_sb', null); }
+  if (!S.user) { const st = await api('setup').catch(() => ({ needed: false })); return st.needed ? setupScreen() : loginScreen(); }
+  if (S.user.must_change_password) return pwScreen();
+  await loadRefs(); await shell(); onHash();
+}
+boot();

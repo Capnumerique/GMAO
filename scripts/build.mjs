@@ -1,0 +1,21 @@
+// Build : embarque public/* dans dist/assets.mjs puis produit dist/neon/index.mjs (bundle unique)
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { build } from "esbuild";
+
+const TYPES = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", png: "image/png", jpg: "image/jpeg", svg: "image/svg+xml", webmanifest: "application/manifest+json" };
+rmSync("dist", { recursive: true, force: true });
+mkdirSync("dist/neon", { recursive: true });
+const out = {};
+for (const f of readdirSync("public")) {
+  const ext = f.split(".").pop();
+  if (!TYPES[ext]) continue;
+  out["/" + f] = { t: TYPES[ext], b: readFileSync("public/" + f).toString("base64") };
+}
+writeFileSync("dist/assets.mjs", "export default " + JSON.stringify(out) + ";\n");
+const external = process.env.EXTERNAL ? process.env.EXTERNAL.split(",") : [];
+const alias = process.env.DB_SHIM ? { "@neondatabase/serverless": process.env.DB_SHIM } : {};
+await build({
+  entryPoints: ["src/index.mjs"], outfile: process.env.OUT || "dist/neon/index.mjs", bundle: true, platform: "node", format: "esm", target: "node24", minify: false, alias, external,
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+});
+console.log("build ok —", Object.keys(out).length, "fichiers embarqués");

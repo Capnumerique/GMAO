@@ -1,0 +1,25 @@
+{
+  "name": "marcel-gmao",
+  "version": "1.0.0",
+  "description": "MARCEL — GMAO ITII Picardie (Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux)",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node test/run.mjs",
+    "demo": "node test/serve.mjs 8787"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.0",
+    "bcryptjs": "^3.0.3",
+    "jose": "^6.2.13",
+    "qrcode-generator": "^2.0.4"
+  },
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.11",
+    "esbuild": "^0.28.2"
+  }
+}

@@ -1,0 +1,747 @@
+// MARCEL — API (portable : Request -> Response). Aucune dépendance à un hébergeur.
+import { neon } from "@neondatabase/serverless";
+import bcrypt from "bcryptjs";
+import { SignJWT, jwtVerify } from "jose";
+
+const env = (k) => globalThis.process?.env?.[k];
+let _sql;
+const q = async (text, params = []) => {
+  _sql ||= neon(env("DATABASE_URL"));
+  return await _sql.query(text, params);
+};
+const secret = () => new TextEncoder().encode(env("JWT_SECRET"));
+
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const fail = (status, msg) => { throw new HttpError(status, msg); };
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers } });
+
+const COOKIE = "marcel_session";
+const sessionCookie = (token, maxAge) => `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAge}`;
+const readCookie = (req, name) => {
+  const m = (req.headers.get("cookie") || "").split(/;\s*/).find((c) => c.startsWith(name + "="));
+  return m ? m.slice(name.length + 1) : null;
+};
+const NAME = (a) => `NULLIF(TRIM(${a}.nom || ' ' || ${a}.prenom), '')`;
+
+// ---------------------------------------------------------------- Profils
+export const ROLES = ["admin", "pilote", "technicien", "formateur", "apprenant", "utilisateur", "lecteur", "prestataire"];
+const BASE_CAPS = {
+  admin: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "del", "users", "journal", "sandbox", "scenario", "apprenants"],
+  pilote: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w"],
+  technicien: ["st.w", "iv.w", "iv.c"],
+  formateur: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "sandbox", "scenario", "apprenants"],
+  apprenant: [],
+  utilisateur: ["iv.c"],
+  lecteur: ["journal"],
+  prestataire: ["iv.own"],
+};
+const SANDBOX_CAPS = ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "del"];
+
+// ---------------------------------------------------------------- Ressources
+const RES = {
+  equipements: {
+    table: "equipements", alias: "e", key: "eq", sb: true,
+    select: `SELECT e.*, c.nom AS categorie, l.nom AS lieu, ${NAME("u")} AS responsable`,
+    from: `FROM equipements e LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN users u ON u.id=e.responsable_id`,
+    fields: { code: "text", nom: "text", domaine: "text", categorie_id: "int", lieu_id: "int", marque: "text", modele: "text", numero_serie: "text", date_mise_service: "date", statut: "text", criticite: "text", responsable_id: "int", notes: "text" },
+    required: ["nom", "domaine"],
+    filters: { domaine: "e.domaine", statut: "e.statut", categorie_id: "e.categorie_id", lieu_id: "e.lieu_id", criticite: "e.criticite" },
+    search: ["e.nom", "e.code", "e.marque", "e.modele", "e.numero_serie"],
+    order: "e.domaine, e.code", write: "eq.w", del: "del", domcol: "e.domaine",
+  },
+  stocks: {
+    table: "stocks", alias: "s", key: "st", sb: true,
+    select: `SELECT s.*, (s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte) AS alerte`,
+    from: `FROM stocks s`,
+    fields: { reference: "text", designation: "text", type: "text", domaine: "text", quantite: "num", unite: "text", seuil_alerte: "num", emplacement: "text", fournisseur: "text", notes: "text" },
+    required: ["reference", "designation"],
+    filters: { domaine: "s.domaine", type: "s.type" },
+    search: ["s.designation", "s.reference", "s.fournisseur", "s.emplacement"],
+    order: "s.designation", write: "st.w", del: "del", domcol: "s.domaine",
+  },
+  interventions: {
+    table: "interventions", alias: "i", key: "iv", sb: true,
+    select: `SELECT i.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, ${NAME("d")} AS demandeur, ${NAME("a")} AS assigne, (i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date) AS en_retard`,
+    from: `FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id LEFT JOIN users d ON d.id=i.demandeur_id LEFT JOIN users a ON a.id=i.assigne_id`,
+    fields: { titre: "text", description: "text", type: "text", priorite: "text", statut: "text", equipement_id: "int", assigne_id: "int", date_prevue: "date", duree_heures: "num", commentaire_cloture: "text" },
+    required: ["titre"],
+    filters: { statut: "i.statut", type: "i.type", priorite: "i.priorite", equipement_id: "i.equipement_id", assigne_id: "i.assigne_id", domaine: "e.domaine" },
+    search: ["i.titre", "i.description", "e.nom", "e.code"],
+    order: "CASE i.statut WHEN 'terminee' THEN 2 WHEN 'annulee' THEN 3 ELSE 1 END, i.date_demande DESC", write: "iv.w", del: "del", domcol: "e.domaine", domNull: "i.equipement_id IS NULL",
+  },
+  plans: {
+    table: "plans_preventifs", alias: "p", key: "pl", sb: true,
+    select: `SELECT p.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, ${NAME("a")} AS assigne, (p.actif AND p.prochaine_date <= current_date) AS du`,
+    from: `FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id LEFT JOIN users a ON a.id=p.assigne_id`,
+    fields: { titre: "text", description: "text", equipement_id: "int", periodicite_jours: "int", prochaine_date: "date", assigne_id: "int", actif: "bool" },
+    required: ["titre", "equipement_id", "periodicite_jours", "prochaine_date"],
+    filters: { equipement_id: "p.equipement_id", actif: "p.actif", domaine: "e.domaine" },
+    search: ["p.titre", "e.nom", "e.code"],
+    order: "p.prochaine_date", write: "pl.w", del: "pl.w", domcol: "e.domaine",
+  },
+  lieux: {
+    table: "lieux", alias: "l", key: "ref",
+    select: `SELECT l.*, p.nom AS parent`, from: `FROM lieux l LEFT JOIN lieux p ON p.id=l.parent_id`,
+    fields: { nom: "text", domaine: "text", parent_id: "int", notes: "text" }, required: ["nom", "domaine"],
+    filters: { domaine: "l.domaine" }, search: ["l.nom"], order: "l.domaine, l.nom", write: "ref.w", del: "del", domcol: "l.domaine",
+  },
+  categories: {
+    table: "categories", alias: "c", key: "ref",
+    select: `SELECT c.*`, from: `FROM categories c`,
+    fields: { nom: "text", domaine: "text" }, required: ["nom", "domaine"],
+    filters: { domaine: "c.domaine" }, search: ["c.nom"], order: "c.domaine, c.nom", write: "ref.w", del: "del", domcol: "c.domaine",
+  },
+};
+
+// ---------------------------------------------------------------- Contexte & périmètre
+const sbw = (alias, sb) => (sb ? `${alias}.sandbox_id=${sb}` : `${alias}.sandbox_id IS NULL`);
+
+/** Fragments WHERE (sandbox + périmètre + restrictions prestataire) pour une ressource. */
+function scopeOf(ctx, a) {
+  const d = RES[a];
+  const out = [];
+  if (d.sb) out.push(sbw(d.alias, ctx.sb));
+  const per = ctx.me.perimetre;
+  if (per !== "tous") out.push(d.domNull ? `(${d.domcol}='${per}' OR ${d.domNull})` : `${d.domcol}='${per}'`);
+  if (ctx.me.role === "prestataire") {
+    if (a === "interventions") out.push(`i.assigne_id=${ctx.me.id}`);
+    else if (a === "equipements") out.push(`e.id IN (SELECT equipement_id FROM interventions WHERE assigne_id=${ctx.me.id} AND equipement_id IS NOT NULL)`);
+    else out.push("FALSE");
+  }
+  return out;
+}
+const whereOf = (ctx, a, extra = []) => {
+  const w = [...scopeOf(ctx, a), ...extra];
+  return w.length ? "WHERE " + w.join(" AND ") : "";
+};
+
+async function getOne(ctx, a, id) {
+  const d = RES[a];
+  const rows = await q(`${d.select} ${d.from} ${whereOf(ctx, a, [`${d.alias}.id=$1`])}`, [id]);
+  return rows[0] || null;
+}
+const has = (ctx, cap) => ctx.caps.includes(cap);
+const need = (ctx, ...caps) => { if (!caps.some((c) => has(ctx, c))) fail(403, "Droits insuffisants pour cette action"); };
+const idOf = (s) => { const n = parseInt(s || "", 10); return Number.isNaN(n) ? fail(400, "Identifiant invalide") : n; };
+const strongPw = (p) => { if (typeof p !== "string" || p.length < 10) fail(400, "Mot de passe : 10 caractères minimum"); return p; };
+const checkDomain = (ctx, dom) => { if (dom && ctx.me.perimetre !== "tous" && dom !== ctx.me.perimetre) fail(403, "Hors de votre périmètre"); };
+
+async function log(ctx, action, entite, entiteId, detail) {
+  await q("INSERT INTO journal (user_id, action, entite, entite_id, detail, sandbox_id) VALUES ($1,$2,$3,$4,$5,$6)", [ctx.me?.id ?? null, action, entite, entiteId, detail ?? null, ctx.sb ?? null]);
+}
+
+function coerce(def, body, partial, only) {
+  const cols = [], vals = [];
+  for (const [f, t] of Object.entries(def.fields)) {
+    if (!(f in body) || (only && !only.includes(f))) continue;
+    let v = body[f];
+    if (v === "" || v === undefined) v = null;
+    if (v !== null) {
+      if (t === "int") { v = parseInt(v, 10); if (Number.isNaN(v)) fail(400, `Valeur invalide : ${f}`); }
+      else if (t === "num") { v = Number(String(v).replace(",", ".")); if (!Number.isFinite(v)) fail(400, `Valeur invalide : ${f}`); }
+      else if (t === "bool") v = v === true || v === "true";
+      else if (t === "date") { if (!/^\d{4}-\d{2}-\d{2}/.test(String(v))) fail(400, `Date invalide : ${f}`); v = String(v).slice(0, 10); }
+      else { v = String(v).trim(); if (v === "") v = null; }
+    }
+    cols.push(f); vals.push(v);
+  }
+  for (const r of def.required) {
+    const i = cols.indexOf(r);
+    if (partial ? i >= 0 && vals[i] === null : i < 0 || vals[i] === null) fail(400, `Champ obligatoire : ${r}`);
+  }
+  return { cols, vals };
+}
+
+// ---------------------------------------------------------------- Sessions
+async function issueSession(userId, role) {
+  const token = await new SignJWT({ role }).setProtectedHeader({ alg: "HS256" }).setSubject(String(userId)).setIssuedAt().setExpirationTime("8h").sign(secret());
+  return sessionCookie(token, 8 * 3600);
+}
+const USER_COLS = "id,email,nom,prenom,role,actif,must_change_password,perimetre,sandbox_id,expire_le";
+
+async function authenticate(req) {
+  const token = readCookie(req, COOKIE);
+  if (!token) return null;
+  try {
+    const { payload } = await jwtVerify(token, secret());
+    const rows = await q(`SELECT ${USER_COLS} FROM users WHERE id=$1 AND actif AND (expire_le IS NULL OR expire_le >= current_date)`, [Number(payload.sub)]);
+    return rows[0] || null;
+  } catch { return null; }
+}
+
+async function sandboxCtx(req, me) {
+  let sb = null;
+  if (me.role === "apprenant") {
+    if (!me.sandbox_id) fail(403, "Aucun bac à sable ne vous est attribué");
+    sb = me.sandbox_id;
+  } else {
+    const h = parseInt(req.headers.get("x-sandbox") || "", 10);
+    if (h) {
+      if (!["admin", "formateur"].includes(me.role)) fail(403, "Bac à sable non autorisé");
+      sb = h;
+    }
+  }
+  let sandbox = null;
+  if (sb) {
+    sandbox = (await q("SELECT s.id,s.nom,s.description,s.formateur_id,s.actif,sc.consignes FROM sandboxes s LEFT JOIN scenarios sc ON sc.id=s.scenario_id WHERE s.id=$1", [sb]))[0];
+    if (!sandbox || !sandbox.actif) fail(403, "Bac à sable introuvable ou désactivé");
+    if (me.role === "formateur" && sandbox.formateur_id !== me.id) fail(403, "Ce bac à sable n'est pas le vôtre");
+  }
+  const caps = [...BASE_CAPS[me.role]];
+  if (sb) for (const c of SANDBOX_CAPS) if (!caps.includes(c)) caps.push(c);
+  return { me, sb, sandbox, caps };
+}
+
+// ---------------------------------------------------------------- Préventif
+async function genererPlan(planId, userId) {
+  const p = (await q("SELECT * FROM plans_preventifs WHERE id=$1 AND actif", [planId]))[0];
+  if (!p) return null;
+  // « réservation » atomique : évite les doublons si deux requêtes génèrent en même temps
+  const claim = await q("UPDATE plans_preventifs SET prochaine_date = GREATEST(prochaine_date, current_date) + periodicite_jours WHERE id=$1 AND prochaine_date=$2 RETURNING id", [p.id, p.prochaine_date]);
+  if (!claim.length) return null;
+  const rows = await q(
+    `INSERT INTO interventions (titre, description, type, priorite, statut, equipement_id, demandeur_id, assigne_id, date_prevue, plan_id, sandbox_id)
+     VALUES ($1,$2,'preventif','normale','planifiee',$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [p.titre, p.description, p.equipement_id, userId, p.assigne_id, p.prochaine_date, p.id, p.sandbox_id]);
+  return rows[0].id;
+}
+/** Génération quotidienne automatique (production), déclenchée à l'ouverture du tableau de bord. */
+async function autoGenerer() {
+  const dus = await q("SELECT id FROM plans_preventifs WHERE actif AND sandbox_id IS NULL AND prochaine_date <= current_date");
+  let n = 0;
+  for (const d of dus) if (await genererPlan(d.id, null)) n++;
+  return n;
+}
+
+// ---------------------------------------------------------------- Scénarios / bacs à sable
+const lim = (a) => (Array.isArray(a) ? a.slice(0, 500) : []);
+const s = (v) => (v === undefined || v === null || v === "" ? null : String(v));
+async function deployContenu(sbId, c) {
+  c = c || {};
+  const map = {};
+  const catCache = {}, lieuCache = {};
+  const lookup = async (cache, table, nom, dom) => {
+    if (!nom) return null;
+    const k = dom + "|" + nom;
+    if (!(k in cache)) cache[k] = (await q(`SELECT id FROM ${table} WHERE nom=$1 AND domaine=$2 LIMIT 1`, [nom, dom]))[0]?.id ?? null;
+    return cache[k];
+  };
+  for (const e of lim(c.equipements)) {
+    if (!e.nom || !["pedagogique", "batiment"].includes(e.domaine)) fail(400, "Scénario invalide : équipement sans nom ou domaine");
+    const nid = Number((await q("SELECT nextval(pg_get_serial_sequence('equipements','id')) AS id"))[0].id);
+    const code = s(e.code) || `${e.domaine === "batiment" ? "BAT" : "PED"}-${String(nid).padStart(4, "0")}`;
+    await q(`INSERT INTO equipements (id,code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,statut,criticite,notes,sandbox_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [nid, code, e.nom, e.domaine, await lookup(catCache, "categories", e.categorie, e.domaine), await lookup(lieuCache, "lieux", e.lieu, e.domaine),
+        s(e.marque), s(e.modele), s(e.numero_serie), e.statut || "en_service", e.criticite || "normale", s(e.notes), sbId]);
+    map[e.ref || e.nom] = nid;
+  }
+  for (const st of lim(c.stocks)) {
+    if (!st.reference || !st.designation) fail(400, "Scénario invalide : stock sans référence ou désignation");
+    await q(`INSERT INTO stocks (reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,sandbox_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [st.reference, st.designation, st.type || "piece", st.domaine || "pedagogique", Number(st.quantite) || 0, st.unite || "u", Number(st.seuil_alerte) || 0, s(st.emplacement), s(st.fournisseur), s(st.notes), sbId]);
+  }
+  for (const iv of lim(c.interventions)) {
+    if (!iv.titre) fail(400, "Scénario invalide : intervention sans titre");
+    await q(`INSERT INTO interventions (titre,description,type,priorite,statut,equipement_id,date_prevue,sandbox_id)
+      VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $7::int IS NULL THEN NULL ELSE current_date + $7::int END,$8)`,
+      [iv.titre, s(iv.description), iv.type || "curatif", iv.priorite || "normale", iv.statut || "demandee", map[iv.equipement] ?? null, Number.isFinite(Number(iv.date_prevue_jours)) && iv.date_prevue_jours !== null && iv.date_prevue_jours !== undefined ? Math.trunc(Number(iv.date_prevue_jours)) : null, sbId]);
+  }
+  for (const p of lim(c.plans)) {
+    const eq = map[p.equipement];
+    if (!p.titre || !eq || !(Number(p.periodicite_jours) > 0)) fail(400, "Scénario invalide : plan incomplet (titre, équipement, périodicité)");
+    await q(`INSERT INTO plans_preventifs (titre,description,equipement_id,periodicite_jours,prochaine_date,sandbox_id)
+      VALUES ($1,$2,$3,$4,current_date + $5::int,$6)`, [p.titre, s(p.description), eq, Math.trunc(Number(p.periodicite_jours)), Math.trunc(Number(p.prochaine_date_jours)) || 0, sbId]);
+  }
+}
+async function cloneProduction(sbId, perimetre) {
+  const dom = perimetre !== "tous" ? ` AND domaine='${perimetre}'` : "";
+  await q(`INSERT INTO equipements (code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,date_mise_service,statut,criticite,notes,sandbox_id)
+    SELECT code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,date_mise_service,statut,criticite,notes,$1 FROM equipements WHERE sandbox_id IS NULL${dom}`, [sbId]);
+  await q(`INSERT INTO stocks (reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,sandbox_id)
+    SELECT reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,$1 FROM stocks WHERE sandbox_id IS NULL${dom}`, [sbId]);
+  await q(`INSERT INTO plans_preventifs (titre,description,equipement_id,periodicite_jours,prochaine_date,actif,sandbox_id)
+    SELECT p.titre,p.description,ne.id,p.periodicite_jours,p.prochaine_date,p.actif,$1 FROM plans_preventifs p
+    JOIN equipements oe ON oe.id=p.equipement_id JOIN equipements ne ON ne.code=oe.code AND ne.sandbox_id=$1 WHERE p.sandbox_id IS NULL`, [sbId]);
+}
+async function fillSandbox(sb, perimetre) {
+  if (sb.scenario_id) {
+    const sc = (await q("SELECT contenu FROM scenarios WHERE id=$1", [sb.scenario_id]))[0];
+    if (sc) await deployContenu(sb.id, sc.contenu);
+  }
+  if (sb.cloner) await cloneProduction(sb.id, perimetre);
+}
+async function wipeSandbox(id) {
+  for (const t of ["interventions", "plans_preventifs", "stocks", "equipements"]) await q(`DELETE FROM ${t} WHERE sandbox_id=$1`, [id]);
+}
+async function mySandbox(ctx, id) {
+  const sb = (await q("SELECT * FROM sandboxes WHERE id=$1", [id]))[0];
+  if (!sb || (ctx.me.role !== "admin" && sb.formateur_id !== ctx.me.id)) fail(404, "Bac à sable introuvable");
+  return sb;
+}
+
+// ---------------------------------------------------------------- Routeur API
+async function handle(req, segs, url) {
+  const method = req.method;
+  const [a, b, c] = segs;
+
+  if (a === "health") {
+    await q("SELECT 1");
+    return json({ ok: true, app: "MARCEL" });
+  }
+
+  if (a === "setup") {
+    const n = Number((await q("SELECT count(*)::int AS n FROM users"))[0].n);
+    if (method === "GET") return json({ needed: n === 0 });
+    if (method === "POST") {
+      if (n > 0) fail(403, "Initialisation déjà effectuée");
+      const body = await req.json();
+      const expected = env("SETUP_CODE");
+      if (!expected || body.code !== expected) fail(403, "Code d'initialisation incorrect");
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!/^\S+@\S+\.\S+$/.test(email)) fail(400, "Email invalide");
+      const hash = await bcrypt.hash(strongPw(body.password), 10);
+      const rows = await q("INSERT INTO users (email,nom,prenom,role,password_hash) VALUES ($1,$2,$3,'admin',$4) RETURNING id", [email, String(body.nom || "Admin").trim(), String(body.prenom || "").trim(), hash]);
+      return json({ ok: true }, 201, { "set-cookie": await issueSession(rows[0].id, "admin") });
+    }
+  }
+
+  if (a === "auth" && b === "login" && method === "POST") {
+    const body = await req.json();
+    const email = String(body.email || "").trim().toLowerCase();
+    const u = (await q("SELECT *, (expire_le IS NOT NULL AND expire_le < current_date) AS expire FROM users WHERE email=$1", [email]))[0];
+    if (u && u.verrou_jusqua && new Date(u.verrou_jusqua) > new Date()) fail(429, "Compte temporairement verrouillé (trop d'échecs). Réessayez dans 15 minutes.");
+    const ok = await bcrypt.compare(String(body.password || ""), u ? u.password_hash : "$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidinv");
+    const expired = u && u.expire;
+    if (!u || !u.actif || !ok || expired) {
+      if (u) await q("UPDATE users SET echecs = echecs + 1, verrou_jusqua = CASE WHEN echecs + 1 >= 5 THEN now() + interval '15 minutes' ELSE verrou_jusqua END WHERE id=$1", [u.id]);
+      fail(401, "Identifiants incorrects");
+    }
+    await q("UPDATE users SET last_login=now(), echecs=0, verrou_jusqua=NULL WHERE id=$1", [u.id]);
+    return json({ ok: true }, 200, { "set-cookie": await issueSession(u.id, u.role) });
+  }
+  if (a === "auth" && b === "logout") return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
+
+  // ---------- Authentifié
+  if (method !== "GET" && req.headers.get("x-requested-with") !== "gmao") fail(403, "Requête refusée");
+  const me = await authenticate(req);
+  if (!me) fail(401, "Non connecté");
+
+  if (a === "auth" && b === "password" && method === "POST") {
+    const body = await req.json();
+    const row = (await q("SELECT password_hash FROM users WHERE id=$1", [me.id]))[0];
+    if (!(await bcrypt.compare(String(body.current || ""), row.password_hash))) fail(400, "Mot de passe actuel incorrect");
+    const hash = await bcrypt.hash(strongPw(body.next), 10);
+    await q("UPDATE users SET password_hash=$1, must_change_password=false WHERE id=$2", [hash, me.id]);
+    await log({ me, sb: null }, "password", "users", me.id);
+    return json({ ok: true });
+  }
+
+  const ctx = await sandboxCtx(req, me);
+
+  if (a === "auth" && b === "me") {
+    return json({ user: me, caps: ctx.caps, sandbox: ctx.sandbox ? { id: ctx.sandbox.id, nom: ctx.sandbox.nom, description: ctx.sandbox.description, consignes: ctx.sandbox.consignes } : null });
+  }
+  if (me.must_change_password) fail(403, "Changement de mot de passe requis");
+
+  if (a === "directory") {
+    let where;
+    if (me.role === "prestataire") where = `id=${me.id}`;
+    else if (ctx.sb) where = `actif AND (sandbox_id=${ctx.sb} OR role IN ('formateur','admin'))`;
+    else where = `actif AND role<>'apprenant'`;
+    return json(await q(`SELECT id, TRIM(nom || ' ' || prenom) AS nom, role FROM users WHERE ${where} ORDER BY nom`));
+  }
+
+  // ---------- Tableau de bord
+  if (a === "dashboard") {
+    if (!ctx.sb && has(ctx, "iv.w")) await autoGenerer();
+    const E = whereOf(ctx, "equipements"), S = whereOf(ctx, "stocks"), I = whereOf(ctx, "interventions"), P = whereOf(ctx, "plans");
+    const andI = (c) => (I ? `${I} AND ${c}` : `WHERE ${c}`);
+    const andE = (c) => (E ? `${E} AND ${c}` : `WHERE ${c}`);
+    const andS = (c) => (S ? `${S} AND ${c}` : `WHERE ${c}`);
+    const andP = (c) => (P ? `${P} AND ${c}` : `WHERE ${c}`);
+    const fromI = `FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id`;
+    const kpi = (await q(`SELECT
+      (SELECT count(*)::int FROM equipements e ${E}) AS equipements,
+      (SELECT count(*)::int FROM equipements e ${andE("e.domaine='pedagogique'")}) AS pedagogique,
+      (SELECT count(*)::int FROM equipements e ${andE("e.domaine='batiment'")}) AS batiment,
+      (SELECT count(*)::int FROM equipements e ${andE("e.statut='en_panne'")}) AS en_panne,
+      (SELECT count(*)::int FROM equipements e ${andE("e.statut='hors_service'")}) AS hors_service,
+      (SELECT count(*)::int ${fromI} ${andI("i.statut IN ('demandee','planifiee','en_cours')")}) AS ouvertes,
+      (SELECT count(*)::int ${fromI} ${andI("i.statut='demandee'")}) AS a_traiter,
+      (SELECT count(*)::int ${fromI} ${andI("i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date")}) AS en_retard,
+      (SELECT count(*)::int ${fromI} ${andI("i.statut='terminee' AND i.date_cloture > now() - interval '30 days'")}) AS terminees_30j,
+      (SELECT round(avg(i.duree_heures)::numeric,1) ${fromI} ${andI("i.statut='terminee' AND i.duree_heures IS NOT NULL AND i.date_cloture > now() - interval '90 days'")}) AS duree_moyenne,
+      (SELECT count(*)::int FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")}) AS stocks_alerte,
+      (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.prochaine_date <= current_date")}) AS preventif_du`))[0];
+    const [stocks, interventions, plans] = await Promise.all([
+      q(`SELECT s.id, s.reference, s.designation, s.quantite, s.unite, s.seuil_alerte FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")} ORDER BY (s.quantite - s.seuil_alerte) LIMIT 8`),
+      q(`${RES.interventions.select} ${RES.interventions.from} ${andI("i.statut IN ('demandee','planifiee','en_cours')")} ORDER BY CASE i.priorite WHEN 'urgente' THEN 1 WHEN 'haute' THEN 2 WHEN 'normale' THEN 3 ELSE 4 END, i.date_demande LIMIT 8`),
+      q(`${RES.plans.select} ${RES.plans.from} ${andP("p.actif AND p.prochaine_date <= current_date + 14")} ORDER BY p.prochaine_date LIMIT 8`),
+    ]);
+    return json({ kpi, stocks, interventions, plans });
+  }
+
+  // ---------- Utilisateurs (admin ; formateur : ses apprenants)
+  if (a === "users") {
+    const admin = has(ctx, "users");
+    if (!admin && !has(ctx, "apprenants")) fail(403, "Droits insuffisants pour cette action");
+    const mine = admin ? "TRUE" : `(role='apprenant' AND sandbox_id IN (SELECT id FROM sandboxes WHERE formateur_id=${me.id}))`;
+    const cols = "id,email,nom,prenom,role,actif,must_change_password,created_at,last_login,perimetre,sandbox_id,expire_le,(verrou_jusqua > now()) AS verrouille";
+    if (method === "GET") return json(await q(`SELECT ${cols} FROM users WHERE ${mine} ORDER BY nom`));
+    const parse = async (body, isNew) => {
+      const out = {};
+      if (isNew || body.email !== undefined) {
+        const email = String(body.email || "").trim().toLowerCase();
+        if (!/^\S+@\S+\.\S+$/.test(email)) fail(400, "Email invalide");
+        out.email = email;
+      }
+      if (isNew || body.nom !== undefined) { if (!String(body.nom || "").trim()) fail(400, "Champ obligatoire : nom"); out.nom = String(body.nom).trim(); }
+      if (body.prenom !== undefined) out.prenom = String(body.prenom).trim();
+      if (isNew || body.role !== undefined) {
+        const role = admin ? body.role : "apprenant";
+        if (!ROLES.includes(role)) fail(400, "Rôle invalide");
+        out.role = role;
+      }
+      if (admin && body.perimetre !== undefined) { if (!["tous", "pedagogique", "batiment"].includes(body.perimetre)) fail(400, "Périmètre invalide"); out.perimetre = body.perimetre; }
+      if (body.expire_le !== undefined) { out.expire_le = body.expire_le ? (/^\d{4}-\d{2}-\d{2}/.test(body.expire_le) ? String(body.expire_le).slice(0, 10) : fail(400, "Date d'expiration invalide")) : null; }
+      if (body.sandbox_id !== undefined || (isNew && !admin)) {
+        const sid = body.sandbox_id ? idOf(String(body.sandbox_id)) : null;
+        if (sid) await mySandbox(ctx, sid);
+        if (!admin && !sid) fail(400, "Bac à sable obligatoire pour un apprenant");
+        out.sandbox_id = sid;
+      }
+      if (out.role === "apprenant" && !out.sandbox_id && isNew) fail(400, "Un apprenant doit être rattaché à un bac à sable");
+      if (body.actif !== undefined) out.actif = !!body.actif;
+      return out;
+    };
+    if (method === "POST") {
+      const body = await req.json();
+      const f = await parse(body, true);
+      f.password_hash = await bcrypt.hash(strongPw(body.password), 10);
+      f.must_change_password = true;
+      const keys = Object.keys(f);
+      const rows = await q(`INSERT INTO users (${keys.join(",")}) VALUES (${keys.map((_, i) => "$" + (i + 1)).join(",")}) RETURNING id`, keys.map((k) => f[k]));
+      await log(ctx, "create", "users", rows[0].id, `${f.email} (${f.role})`);
+      return json({ id: rows[0].id }, 201);
+    }
+    const id = idOf(b);
+    if (!(await q(`SELECT 1 FROM users WHERE id=$1 AND ${mine}`, [id])).length) fail(404, "Utilisateur introuvable");
+    if (method === "PUT") {
+      const body = await req.json();
+      if (id === me.id && (body.actif === false || (body.role && body.role !== me.role))) fail(400, "Vous ne pouvez pas modifier votre propre rôle ou statut");
+      const f = await parse(body, false);
+      if (body.password) { f.password_hash = await bcrypt.hash(strongPw(body.password), 10); f.must_change_password = true; }
+      if (body.deverrouiller) { f.echecs = 0; f.verrou_jusqua = null; }
+      const keys = Object.keys(f);
+      if (!keys.length) fail(400, "Rien à modifier");
+      await q(`UPDATE users SET ${keys.map((k, i) => `${k}=$${i + 1}`).join(",")} WHERE id=$${keys.length + 1}`, [...keys.map((k) => f[k]), id]);
+      await log(ctx, "update", "users", id, keys.filter((k) => k !== "password_hash").join(","));
+      return json({ ok: true });
+    }
+    if (method === "DELETE") {
+      if (id === me.id) fail(400, "Vous ne pouvez pas supprimer votre propre compte");
+      await q("DELETE FROM users WHERE id=$1", [id]);
+      await log(ctx, "delete", "users", id);
+      return json({ ok: true });
+    }
+  }
+
+  if (a === "journal") {
+    need(ctx, "journal");
+    return json(await q(`SELECT j.*, ${NAME("u")} AS utilisateur FROM journal j LEFT JOIN users u ON u.id=j.user_id WHERE j.sandbox_id IS NULL ORDER BY j.id DESC LIMIT 300`));
+  }
+
+  // ---------- Scénarios
+  if (a === "scenarios") {
+    need(ctx, "scenario");
+    if (method === "GET" && !b) return json(await q("SELECT id,titre,description,consignes,niveau,auteur_id,created_at,contenu FROM scenarios ORDER BY titre"));
+    const fields = (body) => {
+      const titre = String(body.titre || "").trim();
+      if (!titre) fail(400, "Champ obligatoire : titre");
+      let contenu = body.contenu;
+      if (typeof contenu === "string") { try { contenu = JSON.parse(contenu || "{}"); } catch { fail(400, "Contenu JSON invalide"); } }
+      if (contenu === null || typeof contenu !== "object" || Array.isArray(contenu)) fail(400, "Contenu JSON invalide");
+      return [titre, s(body.description), s(body.consignes), s(body.niveau), JSON.stringify(contenu)];
+    };
+    if (method === "POST") {
+      const r = await q("INSERT INTO scenarios (titre,description,consignes,niveau,contenu,auteur_id) VALUES ($1,$2,$3,$4,$5::jsonb,$6) RETURNING id", [...fields(await req.json()), me.id]);
+      await log(ctx, "create", "scenarios", r[0].id);
+      return json({ id: r[0].id }, 201);
+    }
+    const id = idOf(b);
+    const sc = (await q("SELECT auteur_id FROM scenarios WHERE id=$1", [id]))[0];
+    if (!sc) fail(404, "Scénario introuvable");
+    if (me.role !== "admin" && sc.auteur_id !== me.id) fail(403, "Seul l'auteur ou un administrateur peut modifier ce scénario");
+    if (method === "PUT") {
+      await q("UPDATE scenarios SET titre=$1, description=$2, consignes=$3, niveau=$4, contenu=$5::jsonb WHERE id=$6", [...fields(await req.json()), id]);
+      return json({ ok: true });
+    }
+    if (method === "DELETE") { await q("DELETE FROM scenarios WHERE id=$1", [id]); return json({ ok: true }); }
+  }
+
+  // ---------- Bacs à sable
+  if (a === "sandboxes") {
+    need(ctx, "sandbox");
+    const mineSql = me.role === "admin" ? "TRUE" : `s.formateur_id=${me.id}`;
+    if (method === "GET" && !b) {
+      return json(await q(`SELECT s.*, sc.titre AS scenario, ${NAME("f")} AS formateur,
+        (SELECT count(*)::int FROM users u WHERE u.sandbox_id=s.id AND u.role='apprenant') AS apprenants,
+        (SELECT count(*)::int FROM equipements WHERE sandbox_id=s.id) AS equipements,
+        (SELECT count(*)::int FROM interventions WHERE sandbox_id=s.id) AS interventions
+        FROM sandboxes s LEFT JOIN scenarios sc ON sc.id=s.scenario_id LEFT JOIN users f ON f.id=s.formateur_id WHERE ${mineSql} ORDER BY s.id DESC`));
+    }
+    if (method === "POST" && !b) {
+      const body = await req.json();
+      const nom = String(body.nom || "").trim();
+      if (!nom) fail(400, "Champ obligatoire : nom");
+      const scid = body.scenario_id ? idOf(String(body.scenario_id)) : null;
+      const row = (await q("INSERT INTO sandboxes (nom,description,formateur_id,scenario_id,cloner) VALUES ($1,$2,$3,$4,$5) RETURNING *", [nom, s(body.description), me.id, scid, !!body.cloner]))[0];
+      try { await fillSandbox(row, me.perimetre); }
+      catch (e) { await q("DELETE FROM sandboxes WHERE id=$1", [row.id]); throw e; }
+      await log(ctx, "create", "sandboxes", row.id, nom);
+      return json({ id: row.id }, 201);
+    }
+    const id = idOf(b);
+    const sb = await mySandbox(ctx, id);
+    if (method === "POST" && c === "reset") {
+      const body = await req.json().catch(() => ({}));
+      if (body.scenario_id !== undefined) { await q("UPDATE sandboxes SET scenario_id=$1 WHERE id=$2", [body.scenario_id ? idOf(String(body.scenario_id)) : null, id]); sb.scenario_id = body.scenario_id ? idOf(String(body.scenario_id)) : null; }
+      await wipeSandbox(id);
+      await fillSandbox(sb, me.perimetre);
+      await log(ctx, "reset", "sandboxes", id);
+      return json({ ok: true });
+    }
+    if (method === "PUT" && !c) {
+      const body = await req.json();
+      const sets = [], vals = [];
+      if (body.nom !== undefined) { vals.push(String(body.nom).trim()); sets.push(`nom=$${vals.length}`); }
+      if (body.description !== undefined) { vals.push(s(body.description)); sets.push(`description=$${vals.length}`); }
+      if (body.actif !== undefined) { vals.push(!!body.actif); sets.push(`actif=$${vals.length}`); }
+      if (!sets.length) fail(400, "Rien à modifier");
+      vals.push(id);
+      await q(`UPDATE sandboxes SET ${sets.join(",")} WHERE id=$${vals.length}`, vals);
+      return json({ ok: true });
+    }
+    if (method === "GET" && c === "bilan") {
+      const rows = await q(`SELECT u.id, TRIM(u.nom || ' ' || u.prenom) AS nom, u.last_login,
+        (SELECT count(*)::int FROM interventions i WHERE i.sandbox_id=$1 AND i.demandeur_id=u.id) AS demandees,
+        (SELECT count(*)::int FROM interventions i WHERE i.sandbox_id=$1 AND i.assigne_id=u.id) AS assignees,
+        (SELECT count(*)::int FROM interventions i WHERE i.sandbox_id=$1 AND i.statut='terminee' AND (i.assigne_id=u.id OR i.demandeur_id=u.id)) AS terminees,
+        (SELECT count(*)::int FROM intervention_commentaires cm JOIN interventions i ON i.id=cm.intervention_id WHERE i.sandbox_id=$1 AND cm.user_id=u.id) AS commentaires,
+        (SELECT count(*)::int FROM journal j WHERE j.sandbox_id=$1 AND j.user_id=u.id) AS actions
+        FROM users u WHERE u.sandbox_id=$1 AND u.role='apprenant' ORDER BY u.nom`, [id]);
+      return json({ sandbox: sb, apprenants: rows });
+    }
+    if (method === "DELETE" && !c) {
+      await q("DELETE FROM users WHERE sandbox_id=$1 AND role='apprenant'", [id]);
+      await q("DELETE FROM journal WHERE sandbox_id=$1", [id]);
+      await q("DELETE FROM sandboxes WHERE id=$1", [id]);
+      await log(ctx, "delete", "sandboxes", id, sb.nom);
+      return json({ ok: true });
+    }
+  }
+
+  // ---------- Actions spécifiques
+  if (a === "equipements" && b === "par-code" && c && method === "GET") {
+    const d = RES.equipements;
+    const r = (await q(`SELECT e.id FROM equipements e ${whereOf(ctx, "equipements", ["upper(e.code)=upper($1)"])}`, [decodeURIComponent(c)]))[0];
+    return r ? json({ id: r.id }) : fail(404, "Aucun équipement avec ce code");
+  }
+  if (a === "equipements" && c === "fiche" && method === "GET") {
+    const id = idOf(b);
+    const equipement = await getOne(ctx, "equipements", id);
+    if (!equipement) fail(404, "Équipement introuvable");
+    const interventions = await q(`${RES.interventions.select} ${RES.interventions.from} ${whereOf(ctx, "interventions", ["i.equipement_id=$1"])} ORDER BY i.date_demande DESC LIMIT 50`, [id]);
+    const plans = ctx.me.role === "prestataire" ? [] : await q(`${RES.plans.select} ${RES.plans.from} ${whereOf(ctx, "plans", ["p.equipement_id=$1"])} ORDER BY p.prochaine_date`, [id]);
+    return json({ equipement, interventions, plans });
+  }
+
+  if (a === "stocks" && c === "mouvements" && method === "GET") {
+    const id = idOf(b);
+    if (!(await getOne(ctx, "stocks", id))) fail(404, "Introuvable");
+    return json(await q(`SELECT m.*, ${NAME("u")} AS utilisateur FROM mouvements_stock m LEFT JOIN users u ON u.id=m.user_id WHERE m.stock_id=$1 ORDER BY m.id DESC LIMIT 100`, [id]));
+  }
+  if (a === "stocks" && c === "mouvement" && method === "POST") {
+    need(ctx, "st.w");
+    const id = idOf(b);
+    if (!(await getOne(ctx, "stocks", id))) fail(404, "Article introuvable");
+    const body = await req.json();
+    const delta = Number(String(body.delta).replace(",", "."));
+    if (!Number.isFinite(delta) || delta === 0) fail(400, "Quantité invalide");
+    const rows = await q("UPDATE stocks SET quantite = quantite + $1, updated_at=now() WHERE id=$2 AND quantite + $1 >= 0 RETURNING quantite", [delta, id]);
+    if (!rows.length) fail(409, "Stock insuffisant");
+    await q("INSERT INTO mouvements_stock (stock_id, delta, motif, user_id) VALUES ($1,$2,$3,$4)", [id, delta, String(body.motif || "").trim() || null, me.id]);
+    await log(ctx, "mouvement", "stocks", id, `${delta > 0 ? "+" : ""}${delta}`);
+    return json({ quantite: rows[0].quantite });
+  }
+
+  if (a === "interventions" && c === "detail" && method === "GET") {
+    const id = idOf(b);
+    const intervention = await getOne(ctx, "interventions", id);
+    if (!intervention) fail(404, "Intervention introuvable");
+    const commentaires = await q(`SELECT c.*, ${NAME("u")} AS auteur FROM intervention_commentaires c LEFT JOIN users u ON u.id=c.user_id WHERE c.intervention_id=$1 ORDER BY c.id`, [id]);
+    const pieces = await q(`SELECT m.id, m.delta, m.created_at, s.reference, s.designation, s.unite FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id WHERE m.intervention_id=$1 ORDER BY m.id`, [id]);
+    return json({ intervention, commentaires, pieces });
+  }
+  if (a === "interventions" && c === "commentaires" && method === "POST") {
+    need(ctx, "iv.w", "iv.own", "iv.c");
+    const id = idOf(b);
+    const iv = await getOne(ctx, "interventions", id);
+    if (!iv) fail(404, "Intervention introuvable");
+    if (!has(ctx, "iv.w") && !has(ctx, "iv.own") && iv.demandeur_id !== me.id) fail(403, "Vous ne pouvez commenter que vos demandes");
+    const texte = String((await req.json()).texte || "").trim();
+    if (!texte) fail(400, "Commentaire vide");
+    await q("INSERT INTO intervention_commentaires (intervention_id, user_id, texte) VALUES ($1,$2,$3)", [id, me.id, texte]);
+    return json({ ok: true }, 201);
+  }
+  if (a === "interventions" && c === "pieces" && method === "POST") {
+    need(ctx, "iv.w");
+    const id = idOf(b);
+    if (!(await getOne(ctx, "interventions", id))) fail(404, "Intervention introuvable");
+    const body = await req.json();
+    const qte = Number(String(body.quantite).replace(",", "."));
+    const stockId = idOf(String(body.stock_id));
+    if (!Number.isFinite(qte) || qte <= 0) fail(400, "Quantité invalide");
+    if (!(await getOne(ctx, "stocks", stockId))) fail(404, "Article introuvable");
+    const rows = await q("UPDATE stocks SET quantite = quantite - $1, updated_at=now() WHERE id=$2 AND quantite >= $1 RETURNING id", [qte, stockId]);
+    if (!rows.length) fail(409, "Stock insuffisant");
+    await q("INSERT INTO mouvements_stock (stock_id, delta, motif, intervention_id, user_id) VALUES ($1,$2,$3,$4,$5)", [stockId, -qte, `Intervention #${id}`, id, me.id]);
+    await log(ctx, "consommation", "interventions", id, `stock ${stockId} -${qte}`);
+    return json({ ok: true }, 201);
+  }
+
+  if (a === "plans" && b === "generer-dus" && method === "POST") {
+    need(ctx, "pl.w");
+    const dus = await q(`SELECT p.id FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id ${whereOf(ctx, "plans", ["p.actif", "p.prochaine_date <= current_date"])}`);
+    let n = 0;
+    for (const d of dus) if (await genererPlan(d.id, me.id)) n++;
+    await log(ctx, "generer", "plans", null, `${n} interventions`);
+    return json({ generees: n });
+  }
+  if (a === "plans" && c === "generer" && method === "POST") {
+    need(ctx, "pl.w");
+    const id = idOf(b);
+    if (!(await getOne(ctx, "plans", id))) fail(404, "Plan introuvable");
+    const iid = await genererPlan(id, me.id);
+    if (!iid) fail(404, "Plan introuvable ou inactif");
+    await log(ctx, "generer", "plans", id, `intervention #${iid}`);
+    return json({ intervention_id: iid }, 201);
+  }
+
+  // ---------- CRUD générique
+  const d = a ? RES[a] : undefined;
+  if (!d) fail(404, "Route inconnue");
+  if (ctx.me.role === "prestataire" && !["interventions", "equipements"].includes(a)) fail(403, "Droits insuffisants");
+
+  if (method === "GET" && !b) {
+    const where = [], params = [];
+    for (const [k, col] of Object.entries(d.filters)) {
+      const v = url.searchParams.get(k);
+      if (v !== null && v !== "") { params.push(v); where.push(`${col}=$${params.length}`); }
+    }
+    const sq = url.searchParams.get("q");
+    if (sq && d.search) { params.push(`%${sq}%`); where.push("(" + d.search.map((c2) => `${c2} ILIKE $${params.length}`).join(" OR ") + ")"); }
+    if (a === "interventions") {
+      if (url.searchParams.get("ouvertes") === "1") where.push("i.statut IN ('demandee','planifiee','en_cours')");
+      if (url.searchParams.get("mine") === "1") { params.push(me.id); where.push(`(i.assigne_id=$${params.length} OR i.demandeur_id=$${params.length})`); }
+    }
+    if (a === "stocks" && url.searchParams.get("alerte") === "1") where.push("(s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte)");
+    return json(await q(`${d.select} ${d.from} ${whereOf(ctx, a, where)} ORDER BY ${d.order} LIMIT 2000`, params));
+  }
+  if (method === "GET" && b) {
+    const row = await getOne(ctx, a, idOf(b));
+    return row ? json(row) : fail(404, "Introuvable");
+  }
+
+  const checkEquip = async (eid) => { if (eid && !(await getOne(ctx, "equipements", eid))) fail(400, "Équipement introuvable"); };
+
+  if (method === "POST") {
+    let body = await req.json();
+    let restricted = false;
+    if (!has(ctx, d.write)) {
+      if (a === "interventions" && has(ctx, "iv.c")) {
+        restricted = true;
+        body = { titre: body.titre, description: body.description, equipement_id: body.equipement_id, priorite: body.priorite };
+      } else need(ctx, d.write);
+    }
+    const { cols, vals } = coerce(d, body, false);
+    const gi = (f) => vals[cols.indexOf(f)];
+    if (d.fields.domaine && cols.indexOf("domaine") < 0 && ctx.me.perimetre !== "tous") { cols.push("domaine"); vals.push(ctx.me.perimetre); }
+    if (d.fields.domaine) checkDomain(ctx, gi("domaine"));
+    if (a === "interventions" || a === "plans") await checkEquip(gi("equipement_id"));
+    if (a === "equipements") {
+      const nid = Number((await q("SELECT nextval(pg_get_serial_sequence('equipements','id')) AS id"))[0].id);
+      const i = cols.indexOf("code");
+      const code = `${gi("domaine") === "batiment" ? "BAT" : "PED"}-${String(nid).padStart(4, "0")}`;
+      if (i < 0) { cols.push("code"); vals.push(code); } else if (vals[i] === null) vals[i] = code;
+      cols.push("id"); vals.push(nid);
+    }
+    if (a === "interventions") {
+      cols.push("demandeur_id"); vals.push(me.id);
+      if (restricted) { cols.push("type", "statut"); vals.push("curatif", "demandee"); }
+    }
+    if (d.sb && ctx.sb) { cols.push("sandbox_id"); vals.push(ctx.sb); }
+    const rows = await q(`INSERT INTO ${d.table} (${cols.join(",")}) VALUES (${vals.map((_, i) => `$${i + 1}`).join(",")}) RETURNING id`, vals);
+    if (a === "interventions") await q("UPDATE interventions SET date_cloture = CASE WHEN statut='terminee' THEN COALESCE(date_cloture, now()) ELSE NULL END WHERE id=$1", [rows[0].id]);
+    await log(ctx, "create", a, rows[0].id, String(vals[0] ?? ""));
+    return json(await getOne(ctx, a, rows[0].id), 201);
+  }
+
+  if (method === "PUT" && b) {
+    const id = idOf(b);
+    const current = await getOne(ctx, a, id);
+    if (!current) fail(404, "Introuvable");
+    let only;
+    if (!has(ctx, d.write)) {
+      if (a === "interventions" && has(ctx, "iv.own") && current.assigne_id === me.id) only = ["statut", "commentaire_cloture", "duree_heures"];
+      else need(ctx, d.write);
+    }
+    const body = await req.json();
+    const { cols, vals } = coerce(d, body, true, only);
+    if (!cols.length) fail(400, "Rien à modifier");
+    if (d.fields.domaine && cols.includes("domaine")) checkDomain(ctx, vals[cols.indexOf("domaine")]);
+    if ((a === "interventions" || a === "plans") && cols.includes("equipement_id")) await checkEquip(vals[cols.indexOf("equipement_id")]);
+    const oldQty = a === "stocks" && cols.includes("quantite") ? Number(current.quantite) : null;
+    const sets = cols.map((c2, i) => `${c2}=$${i + 1}`);
+    if (["equipements", "stocks", "interventions"].includes(a)) sets.push("updated_at=now()");
+    vals.push(id);
+    await q(`UPDATE ${d.table} SET ${sets.join(",")} WHERE id=$${vals.length}`, vals);
+    if (a === "interventions") await q("UPDATE interventions SET date_cloture = CASE WHEN statut='terminee' THEN COALESCE(date_cloture, now()) ELSE NULL END WHERE id=$1", [id]);
+    if (oldQty !== null) {
+      const newQty = Number(vals[cols.indexOf("quantite")]);
+      if (newQty !== oldQty) await q("INSERT INTO mouvements_stock (stock_id, delta, motif, user_id) VALUES ($1,$2,'Correction de fiche',$3)", [id, newQty - oldQty, me.id]);
+    }
+    await log(ctx, "update", a, id, cols.join(","));
+    return json(await getOne(ctx, a, id));
+  }
+
+  if (method === "DELETE" && b) {
+    need(ctx, d.del);
+    const id = idOf(b);
+    if (!(await getOne(ctx, a, id))) fail(404, "Introuvable");
+    await q(`DELETE FROM ${d.table} WHERE id=$1`, [id]);
+    await log(ctx, "delete", a, id);
+    return json({ ok: true });
+  }
+  return fail(405, "Méthode non supportée");
+}
+
+export async function api(req) {
+  try {
+    const url = new URL(req.url);
+    const segs = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
+    return await handle(req, segs, url);
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    if (e instanceof SyntaxError) return json({ error: "Requête invalide" }, 400);
+    if (e?.code === "23505") return json({ error: "Valeur déjà utilisée (doublon)" }, 409);
+    if (e?.code === "23514" || e?.code === "22P02") return json({ error: "Valeur non autorisée" }, 400);
+    if (e?.code === "23502") return json({ error: "Un champ obligatoire est vide" }, 400);
+    if (e?.code === "23503") return json({ error: "Référence invalide ou élément encore utilisé" }, 409);
+    console.error(e);
+    return json({ error: "Erreur serveur" }, 500);
+  }
+}

@@ -1,0 +1,23 @@
+{
+ "name": "MARCEL — GMAO ITII Picardie",
+ "short_name": "MARCEL",
+ "description": "Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux",
+ "start_url": "/",
+ "scope": "/",
+ "display": "standalone",
+ "background_color": "#015B7D",
+ "theme_color": "#015B7D",
+ "lang": "fr",
+ "icons": [
+  {
+   "src": "/icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "/icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  }
+ ]
+}
