@@ -49,7 +49,6 @@ const pre = await mk(adm, "pre@t.fr", "prestataire");
 const fo = await mk(adm, "fo@t.fr", "formateur", { perimetre: "pedagogique" });
 const gs = await mk(adm, "gs@t.fr", "pilote", { perimetre: "batiment" });
 r = await call("POST", "/api/users", { email: "x@t.fr", nom: "x", role: "inconnu", password: "temporary-pw-1" }, adm); ck("role invalide", r.s === 400);
-r = await call("POST", "/api/users", { email: "x@t.fr", nom: "x", role: "apprenant", password: "temporary-pw-1" }, adm); ck("apprenant sans sandbox", r.s === 400, r.j);
 
 // --- production
 r = await call("POST", "/api/lieux", { nom: "Atelier A", domaine: "pedagogique" }, pil.c); ck("lieu", r.s === 201, r.j); const lieu = r.j.id;
@@ -184,9 +183,60 @@ r = await call("DELETE", "/api/equipements/" + eqSite, null, adm);
 r = await call("DELETE", "/api/lieux/" + esp, null, adm); ck("espace supprimable", r.s === 200);
 for (const e of (await call("GET", "/api/equipements?q=Chaudi%C3%A8re%202", null, adm)).j) await call("DELETE", "/api/equipements/" + e.id, null, adm);
 
+// --- apprentis en production : propositions à valider
+r = await call("POST", "/api/users/apprenants", { section: "BTS ATI 1", lignes: [{ nom: "Dupont", prenom: "Élodie" }, { nom: "Dupont", prenom: "Élodie" }, { nom: "Martin", prenom: "Léo" }] }, fo.c);
+ck("création rapide", r.s === 201 && r.j.crees.length === 3 && r.j.crees[0].identifiant === "elodie.dupont" && r.j.crees[1].identifiant === "elodie.dupont2" && r.j.crees[0].motdepasse.length === 10, r.j);
+const [a1, , a3] = r.j.crees;
+r = await call("POST", "/api/users/apprenants", { section: "", lignes: [{ nom: "A", prenom: "B" }] }, fo.c); ck("section obligatoire", r.s === 400);
+r = await call("POST", "/api/users/apprenants", { section: "X", lignes: [{ nom: "", prenom: "B" }] }, fo.c); ck("nom obligatoire", r.s === 400);
+r = await call("POST", "/api/users/apprenants", { section: "X", lignes: [{ nom: "A", prenom: "B" }] }, tec.c); ck("technicien ne crée pas d'apprentis", r.s === 403);
+r = await call("GET", "/api/users", null, fo.c); ck("formateur voit apprentis sans bac + section", r.j.filter((u) => u.section === "BTS ATI 1").length === 3, r.j.map((u) => u.section));
+async function loginAp(c) {
+  let x = await call("POST", "/api/auth/login", { email: c.identifiant, password: c.motdepasse }); ck("login identifiant " + c.identifiant, x.s === 200, x.j);
+  const ck0 = x.ck;
+  x = await call("POST", "/api/auth/password", { current: c.motdepasse, next: "apprenti-pw-123" }, ck0); ck("pw apprenti", x.s === 200);
+  return ck0;
+}
+const ap1 = await loginAp(a1), ap3 = await loginAp(a3);
+r = await call("GET", "/api/auth/me", null, ap1); ck("me apprenti prod", r.j.sandbox === null && r.j.caps.includes("eq.w") && !r.j.caps.includes("valider"), r.j);
+r = await call("GET", "/api/equipements", null, ap1); ck("apprenti lit la prod", r.s === 200 && r.j.length >= 1);
+const eqProd = r.j[0];
+r = await call("PUT", "/api/equipements/" + eqProd.id, { statut: "en_panne", notes: "bruit anormal" }, ap1); ck("modif => proposition", r.s === 202 && r.j.propose, r);
+const prop1 = r.j.id;
+r = await call("GET", "/api/equipements/" + eqProd.id, null, adm); ck("prod inchangée", r.j.statut !== "en_panne" || eqProd.statut === "en_panne");
+r = await call("POST", "/api/equipements", { nom: "Banc test", domaine: "pedagogique" }, ap1); ck("création => proposition", r.s === 202, r.j); const prop2 = r.j.id;
+r = await call("POST", "/api/equipements", { nom: "Banc test", domaine: "pedagogique" }, ap3); const prop3 = r.j.id;
+r = await call("POST", "/api/lieux", { nom: "Hack" }, ap1); ck("apprenti ne propose pas de lieu", r.s === 403);
+r = await call("GET", "/api/users", null, ap1); ck("apprenti no users", r.s === 403);
+r = await call("GET", "/api/propositions", null, ap1); ck("apprenti voit ses propositions", r.s === 200 && r.j.length === 2 && r.j.every((p) => p.apprenti), r.j);
+r = await call("GET", "/api/propositions", null, ap3); ck("apprenti ne voit pas celles des autres", r.j.length === 1);
+r = await call("POST", `/api/propositions/${prop1}/valider`, null, ap1); ck("apprenti ne valide pas", r.s === 403);
+r = await call("GET", "/api/propositions?statut=en_attente", null, fo.c); ck("formateur voit la file", r.j.length === 3 && r.j[0].section === "BTS ATI 1", r.j.length);
+const modif = r.j.find((p) => p.id === prop1); ck("avant/après stockés", modif.donnees.avant.statut && modif.donnees.body.statut === "en_panne", modif.donnees);
+r = await call("GET", "/api/dashboard", null, fo.c); ck("KPI propositions", r.j.kpi.propositions === 3, r.j.kpi);
+r = await call("POST", `/api/propositions/${prop1}/valider`, null, fo.c); ck("validation", r.s === 200, r.j);
+r = await call("GET", "/api/equipements/" + eqProd.id, null, adm); ck("modification appliquée", r.j.statut === "en_panne" && r.j.notes === "bruit anormal", r.j);
+r = await call("POST", `/api/propositions/${prop1}/valider`, null, fo.c); ck("double validation refusée", r.s === 409);
+r = await call("POST", `/api/propositions/${prop2}/valider`, null, adm); ck("création validée par admin", r.s === 200);
+r = await call("GET", "/api/equipements?q=Banc", null, adm); ck("équipement créé", r.j.length === 1, r.j);
+r = await call("POST", `/api/propositions/${prop3}/refuser`, { commentaire: "Doublon" }, fo.c); ck("refus", r.s === 200);
+r = await call("GET", "/api/propositions", null, ap3); ck("apprenti voit le refus", r.j[0].statut === "refusee" && r.j[0].commentaire === "Doublon", r.j);
+r = await call("POST", `/api/propositions/${prop3}/valider`, null, fo.c); ck("refusée non validable", r.s === 409);
+r = await call("DELETE", "/api/equipements/" + eqProd.id, null, ap1); const propDel = r.j.id; ck("suppression => proposition", r.s === 202);
+r = await call("POST", `/api/propositions/${propDel}/retirer`, null, ap1); ck("retrait par l'apprenti", r.s === 200);
+r = await call("POST", `/api/propositions/${propDel}/valider`, null, fo.c); ck("retirée non validable", r.s === 409);
+r = await call("POST", "/api/interventions", { titre: "Signalement apprenti", equipement_id: eqProd.id }, ap1); const propIv = r.j.id; ck("intervention proposée", r.s === 202);
+r = await call("DELETE", "/api/equipements/" + eqProd.id, null, adm); ck("équipement supprimé entre-temps", r.s === 200);
+r = await call("POST", `/api/propositions/${propIv}/valider`, null, fo.c); ck("échec d'application signalé, proposition conservée", r.s === 409 || r.s === 400, r);
+r = await call("GET", "/api/propositions?statut=en_attente", null, fo.c); ck("reste en attente avec erreur", r.j.some((p) => p.id === propIv && p.erreur), r.j);
+r = await call("GET", "/api/journal", null, adm); ck("journal trace le valideur", r.j.some((j) => (j.detail || "").includes("validé par")), r.j.slice(0, 3));
+// commentaires directs
+r = await call("POST", "/api/stocks", { reference: "ZZ", designation: "Z", quantite: "1", domaine: "pedagogique" }, pil.c);
+r = await call("POST", "/api/stocks/" + r.j.id + "/mouvement", { delta: 1 }, ap1); ck("mouvement de stock proposé", r.s === 202);
+
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
-r = await call("DELETE", "/api/equipements/" + eqB, null, adm); ck("admin delete", r.s === 200);
+r = await call("POST", "/api/equipements", { nom: "À supprimer", domaine: "batiment" }, adm); r = await call("DELETE", "/api/equipements/" + r.j.id, null, adm); ck("admin delete", r.s === 200);
 const bad = await app.fetch(new Request("https://t.local/api/equipements", { method: "POST", headers: { "content-type": "application/json", cookie: pil.c }, body: "{}" })); ck("csrf header", bad.status === 403);
 r = await call("GET", "/api/equipements"); ck("unauth 401", r.s === 401);
 console.log(`pass=${pass} fail=${failn}`);

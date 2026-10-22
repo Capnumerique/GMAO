@@ -21,6 +21,7 @@ async function api(path, method = 'GET', body) {
   });
   let data = null;
   try { data = await res.json(); } catch { /* vide */ }
+  if (res.status === 202 && data && data.propose) S.proposedAt = Date.now();
   if (!res.ok) { const e = new Error((data && data.error) || 'Erreur ' + res.status); e.status = res.status; throw e; }
   return data;
 }
@@ -34,7 +35,7 @@ const L = {
   priorite: { basse: 'Basse', normale: 'Normale', haute: 'Haute', urgente: 'Urgente' },
   statutIn: { demandee: 'Demandée', planifiee: 'Planifiée', en_cours: 'En cours', terminee: 'Terminée', annulee: 'Annulée' },
   stockType: { piece: 'Pièce détachée', matiere: 'Matière première', consommable: 'Consommable', outillage: 'Outillage' },
-  role: { admin: 'Administrateur', pilote: 'Pilote', technicien: 'Technicien', formateur: 'Formateur', apprenant: 'Apprenant', utilisateur: 'Utilisateur', lecteur: 'Lecteur', prestataire: 'Prestataire' },
+  role: { admin: 'Administrateur', pilote: 'Pilote', technicien: 'Technicien', formateur: 'Formateur', apprenant: 'Apprenti', utilisateur: 'Utilisateur', lecteur: 'Lecteur', prestataire: 'Prestataire' },
   perimetre: { tous: 'Tout le site', pedagogique: 'Pédagogique', batiment: 'Bâtiment' },
 };
 const BADGE = {
@@ -53,6 +54,7 @@ const qs = (o) => Object.entries(o).filter(([, v]) => v !== '' && v !== null && 
 const entries = (o) => Object.entries(o);
 
 function toast(msg) {
+  if (S.proposedAt && Date.now() - S.proposedAt < 4000) msg = '⏳ Proposition envoyée au formateur : elle sera appliquée après sa validation.';
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
   setTimeout(() => t.remove(), 3500);
 }
@@ -200,7 +202,7 @@ function authScreen(title, intro, fields, submit, onSubmit) {
   const first = $('#af input'); if (first) first.focus();
 }
 const loginScreen = () => authScreen('Connexion', 'GMAO — équipements pédagogiques et bâtiments', [
-  { k: 'email', label: 'Email', type: 'email', req: true }, { k: 'password', label: 'Mot de passe', type: 'password', req: true }], 'Se connecter',
+  { k: 'email', label: 'Email ou identifiant', req: true }, { k: 'password', label: 'Mot de passe', type: 'password', req: true }], 'Se connecter',
   async (d) => { await api('auth/login', 'POST', d); await boot(); });
 const setupScreen = () => authScreen('Initialisation', "Création du premier compte administrateur. Le code d'initialisation vous a été remis séparément.", [
   { k: 'code', label: "Code d'initialisation", type: 'password', req: true }, { k: 'prenom', label: 'Prénom' }, { k: 'nom', label: 'Nom', req: true },
@@ -215,27 +217,30 @@ const pwScreen = () => authScreen('Nouveau mot de passe', 'Pour des raisons de s
 const NAV = [
   ['dashboard', 'Tableau de bord', () => true], ['equipements', 'Équipements', () => true], ['stocks', 'Stocks', () => !can('iv.own') || can('st.w')],
   ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
-  ['referentiels', 'Lieux & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
-  ['bacs', 'Bacs à sable', () => can('sandbox'), 'Pédagogie'], ['scenarios', 'Scénarios', () => can('scenario')],
+  ['referentiels', 'Sites & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
+  ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Bacs à sable', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
   ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants'), 'Administration'], ['journal', 'Journal', () => can('journal')],
 ];
+const isAppPrenti = () => S.user && S.user.role === 'apprenant' && !S.sandbox;
 const allowed = (name) => { const n = NAV.find((x) => x[0] === name); return !!n && n[2](); };
 async function shell() {
   const nav = NAV.filter((n) => n[2]());
+  S.pending = 0;
+  if (can('valider')) { try { S.pending = (await api('propositions?statut=en_attente')).length; } catch { /* ignore */ } }
   let sbs = [];
   if (can('sandbox')) { try { sbs = await api('sandboxes'); } catch { /* ignore */ } if (S.sb && !sbs.some((x) => String(x.id) === String(S.sb))) { S.sb = null; store.set('marcel_sb', null); } }
   const sbSel = can('sandbox') ? `<select data-sbsel aria-label="Environnement"><option value="">Production</option>${sbs.filter((x) => x.actif).map((x) => `<option value="${x.id}" ${String(x.id) === String(S.sb) ? 'selected' : ''}>Bac : ${esc(x.nom)}</option>`).join('')}</select>` : '';
-  const banner = S.sandbox ? `<div class="sbbanner" role="status"><b>Bac à sable : ${esc(S.sandbox.nom)}</b> — données fictives, sans effet sur la production.${S.sandbox.consignes || S.sandbox.description ? ' <button class="btn sm sec" data-act="consignes">Consignes</button>' : ''}</div>` : '';
+  const banner = isAppPrenti() ? `<div class="sbbanner" role="status"><b>Mode apprenti</b> — vos modifications sont envoyées au formateur : elles ne s’appliquent qu’après sa validation. <a href="#/validations">Suivre mes propositions</a></div>` : S.sandbox ? `<div class="sbbanner" role="status"><b>Bac à sable : ${esc(S.sandbox.nom)}</b> — données fictives, sans effet sur la production.${S.sandbox.consignes || S.sandbox.description ? ' <button class="btn sm sec" data-act="consignes">Consignes</button>' : ''}</div>` : '';
   $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><b>${APP_NAME}</b><em>GMAO</em></a><div class="sp"></div>
     <div class="userbox">${sbSel}<button data-act="scan" class="scanbtn" aria-label="Scanner un QR code">Scanner</button><span class="who">${esc(S.user.prenom)} ${esc(S.user.nom)} · <span class="badge b-mag">${esc(L.role[S.user.role])}</span></span>
     <button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
-    <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${esc(l)}</a>`).join('')}</nav><main id="view"></main></div>
+    <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${esc(k === 'validations' && !can('valider') ? 'Mes propositions' : l)}${k === 'validations' && S.pending ? ` <span class="badge b-warn">${S.pending}</span>` : ''}</a>`).join('')}</nav><main id="view"></main></div>
     ${can('iv.c') || can('iv.w') ? '<button class="fab" data-act="iv-new" aria-label="Signaler un problème">+ Signaler</button>' : ''}`;
 }
 
 /* ---------- Routeur ---------- */
 let current = 'dashboard';
-const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, journal: vJournal };
+const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, journal: vJournal };
 async function render() {
   document.querySelectorAll('nav.side a').forEach((a) => a.classList.toggle('on', a.dataset.nav === current));
   const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
@@ -272,6 +277,7 @@ async function vDashboard() {
     ${kpi(k.a_traiter, 'Demandes à traiter', '#/interventions?statut=demandee', k.a_traiter > 0 ? 'warn' : '')}
     ${kpi(k.ouvertes, 'Interventions ouvertes', '#/interventions')}
     ${kpi(k.en_retard, 'Interventions en retard', '#/interventions', k.en_retard > 0 ? 'warn' : '')}
+    ${can('valider') ? kpi(k.propositions, 'Propositions à valider', '#/validations', k.propositions > 0 ? 'warn' : '') : ''}
     ${kpi(k.preventif_du, 'Préventif à lancer', '#/preventif', k.preventif_du > 0 ? 'warn' : '')}
     ${kpi(k.stocks_alerte, 'Stocks sous seuil', '#/stocks?alerte=1', k.stocks_alerte > 0 ? 'warn' : '')}
     ${kpi(k.terminees_30j, 'Terminées (30 j)', '#/interventions?statut=terminee')}
@@ -487,10 +493,61 @@ function refForm(t, id) {
     onSubmit: async (d) => { if (id) await api(`${t}/${id}`, 'PUT', d); else await api(t, 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 
+/* ---------- Validation des modifications d'apprentis ---------- */
+F.val = { statut: 'en_attente' };
+const PROP_ST = { en_attente: ['À valider', 'b-warn'], validee: ['Validée', 'b-ok'], refusee: ['Refusée', 'b-dark'], retiree: ['Retirée', ''] };
+const fv = (v) => (v === null || v === undefined || v === '' ? '∅' : typeof v === 'boolean' ? (v ? 'oui' : 'non') : /^\d{4}-\d{2}-\d{2}T/.test(String(v)) ? fmtDate(v) : String(v));
+function propDetail(d) {
+  const body = (d && d.body) || {}, avant = (d && d.avant) || {};
+  const upd = Object.keys(avant).length > 0;
+  const keys = Object.keys(body).filter((k) => (upd ? String(avant[k] ?? '') !== String(body[k] ?? '') : body[k] !== ''));
+  if (!keys.length) return '<span class="small">—</span>';
+  return keys.map((k) => (k in avant && String(avant[k] ?? '') !== String(body[k] ?? '') ? `<div class="small"><b>${esc(k)}</b> : ${esc(fv(avant[k]))} → <b>${esc(fv(body[k]))}</b></div>` : `<div class="small"><b>${esc(k)}</b> : ${esc(fv(body[k]))}</div>`)).join('');
+}
+async function vValidations() {
+  const rev = can('valider');
+  const rows = await api('propositions?statut=' + (F.val.statut === 'toutes' ? '' : F.val.statut)); S.props = rows;
+  const cols = [{ label: 'Date', h: (r) => fmtDT(r.created_at) },
+    ...(rev ? [{ label: 'Apprenti', h: (r) => `<b>${esc(r.apprenti || '—')}</b><div class="small">${esc(r.section || '')}</div>` }] : []),
+    { label: 'Modification proposée', h: (r) => `<b>${esc(r.resume)}</b>${propDetail(r.donnees)}${r.erreur ? `<div class="err" style="margin:.3rem 0">${esc(r.erreur)}</div>` : ''}` },
+    { label: 'Statut', h: (r) => `<span class="badge ${PROP_ST[r.statut][1]}">${PROP_ST[r.statut][0]}</span>${r.traite_par ? `<div class="small">par ${esc(r.traite_par)}</div>` : ''}${r.commentaire ? `<div class="small">« ${esc(r.commentaire)} »</div>` : ''}` },
+    { label: '', h: (r) => r.statut !== 'en_attente' ? '' : rev ? `<button class="btn sm" data-act="pr-ok" data-id="${r.id}">Valider</button> <button class="btn dng sm" data-act="pr-no" data-id="${r.id}">Refuser</button>` : `<button class="btn sec sm" data-act="pr-back" data-id="${r.id}">Retirer</button>` }];
+  view(`<div class="pagehead"><h1>${rev ? 'Validation des modifications' : 'Mes propositions'}</h1>${rev && rows.filter((r) => r.statut === 'en_attente').length > 1 ? '<button class="btn sec" data-act="pr-all">Tout valider</button>' : ''}</div>
+   <div class="filters"><div class="seg">${[['en_attente', 'À valider'], ['traitees', 'Traitées'], ['toutes', 'Toutes']].map(([v, l]) => `<button type="button" class="${F.val.statut === v ? 'on' : ''}" data-act="seg" data-v="val" data-k="statut" data-val="${v}">${l}</button>`).join('')}</div></div>
+   ${rev ? '' : '<div class="card" style="margin-bottom:1rem">Vos modifications sur le parc réel sont envoyées au formateur. Elles s’appliquent dès qu’il les valide ; vous pouvez retirer une proposition tant qu’elle est en attente.</div>'}${table(cols, rows)}`);
+}
+function refuseForm(id) {
+  formModal({ title: 'Refuser la proposition', fields: [{ k: 'commentaire', label: 'Motif (visible par l’apprenti)', type: 'textarea', full: true }], submit: 'Refuser',
+    onSubmit: async (d) => { await api(`propositions/${id}/refuser`, 'POST', d); closeModal(); toast('Proposition refusée'); await shell(); render(); } });
+}
+function quickForm() {
+  const sbOpts = (S.sbList || []).filter((x) => x.actif).map((x) => [x.id, x.nom]);
+  const secs = [...new Set((S.users || []).map((u) => u.section).filter(Boolean))];
+  formModal({ title: 'Créer des apprentis', submit: 'Créer les comptes',
+    note: 'Un identifiant (prénom.nom) et un mot de passe temporaire sont générés pour chaque apprenti. Ils seront affichés une seule fois.',
+    fields: [{ k: 'section', label: 'Section / promotion (ex. BTS ATI 1, ITII GI FA28)', req: true, full: true }, { k: 'sandbox_id', label: 'Espace de travail', type: 'select', options: sbOpts, full: true, hint: 'Vide = parc réel avec validation du formateur. Sinon : bac à sable choisi.' },
+      { k: 'liste', label: 'Un apprenti par ligne : Nom;Prénom', type: 'textarea', req: true, full: true, hint: 'Séparateur « ; » ou tabulation (collage depuis Excel). Sans séparateur, le premier mot est le nom.' },
+      { k: 'expire_le', label: 'Expiration des comptes', type: 'date', hint: 'Facultatif' }],
+    onSubmit: async (d) => {
+      const lignes = d.liste.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+        const parts = l.includes(';') ? l.split(';') : l.includes('\t') ? l.split('\t') : [l.split(/\s+/)[0], l.split(/\s+/).slice(1).join(' ')];
+        return { nom: (parts[0] || '').trim(), prenom: (parts[1] || '').trim() };
+      });
+      const r = await api('users/apprenants', 'POST', { section: d.section, sandbox_id: d.sandbox_id, expire_le: d.expire_le, lignes });
+      showCredentials(r.crees);
+      render();
+    } });
+}
+function showCredentials(rows) {
+  openModal(`${head('Comptes créés')}<p class="small noprint">Notez ou imprimez cette liste maintenant : les mots de passe ne seront plus affichables. Chaque apprenti devra en choisir un nouveau à sa première connexion.</p>
+   ${table([{ label: 'Section', k: 'section' }, { label: 'Nom', k: 'nom' }, { label: 'Prénom', k: 'prenom' }, { label: 'Identifiant', h: (r) => `<code>${esc(r.identifiant)}</code>` }, { label: 'Mot de passe temporaire', h: (r) => `<code>${esc(r.motdepasse)}</code>` }], rows)}
+   <div class="actions noprint"><button class="btn sec" onclick="window.print()">Imprimer</button><button class="btn" data-act="close">J’ai noté les accès</button></div>`, true);
+}
+
 /* ---------- Utilisateurs ---------- */
 const ROLE_HELP = {
   admin: 'tout, y compris comptes, suppressions et journal', pilote: 'crée et modifie équipements, stocks, plans, interventions et référentiels', technicien: 'traite les interventions et les stocks',
-  formateur: 'comme pilote sur son périmètre, plus bacs à sable, scénarios et comptes apprenants', apprenant: 'travaille uniquement dans son bac à sable', utilisateur: 'consulte, déclare des demandes et commente les siennes',
+  formateur: 'comme pilote sur son périmètre, plus bacs à sable, scénarios et comptes apprentis', apprenant: 'apprenti : travaille dans son bac à sable, ou sur le parc réel avec validation du formateur avant toute modification', utilisateur: 'consulte, déclare des demandes et commente les siennes',
   lecteur: 'consultation seule, journal inclus', prestataire: 'voit et clôture uniquement les interventions qui lui sont assignées',
 };
 async function vUsers() {
@@ -498,22 +555,23 @@ async function vUsers() {
   S.users = rows; S.sbList = sbs;
   const sbName = (id) => (sbs.find((x) => x.id === id) || {}).nom;
   const cols = [{ label: 'Nom', h: (r) => `<b>${esc(r.prenom)} ${esc(r.nom)}</b>` }, { label: 'Email', k: 'email' }, { label: 'Rôle', h: (r) => `<span class="badge b-mag">${esc(L.role[r.role])}</span>` },
-    { label: 'Périmètre', h: (r) => (r.role === 'apprenant' ? esc(sbName(r.sandbox_id) || '—') : esc(L.perimetre[r.perimetre] || r.perimetre)) },
+    { label: 'Section', k: 'section' }, { label: 'Périmètre', h: (r) => (r.role === 'apprenant' ? esc(sbName(r.sandbox_id) || 'Parc réel (avec validation)') : esc(L.perimetre[r.perimetre] || r.perimetre)) },
     { label: 'Statut', h: (r) => (r.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Désactivé</span>') + (r.verrouille ? ' <span class="badge b-warn">Verrouillé</span>' : '') + (r.must_change_password ? ' <span class="badge">Mot de passe temporaire</span>' : '') + (r.expire_le ? ` <span class="badge">Expire le ${fmtDate(r.expire_le)}</span>` : '') },
     { label: 'Dernière connexion', h: (r) => fmtDT(r.last_login) },
     { label: '', h: (r) => `<button class="btn sec sm" data-act="us-edit" data-id="${r.id}">Modifier</button>${r.id !== S.user.id ? ` <button class="btn dng sm" data-act="us-del" data-id="${r.id}">Suppr.</button>` : ''}` }];
-  view(`<div class="pagehead"><h1>${can('users') ? 'Utilisateurs' : 'Mes apprenants'}</h1><button class="btn" data-act="us-new">+ ${can('users') ? 'Nouvel utilisateur' : 'Nouvel apprenant'}</button></div>
+  view(`<div class="pagehead"><h1>${can('users') ? 'Utilisateurs' : 'Mes apprentis'}</h1>${can('apprenants') ? '<button class="btn sec" data-act="us-quick">+ Créer des apprentis</button>' : ''}<button class="btn" data-act="us-new">+ ${can('users') ? 'Nouvel utilisateur' : 'Nouvel apprenti'}</button></div>
    ${can('users') ? `<div class="card" style="margin-bottom:1rem"><b>Profils.</b><ul class="rolehelp">${Object.entries(ROLE_HELP).map(([r, h]) => `<li><span class="badge b-mag">${esc(L.role[r])}</span> ${esc(h)}</li>`).join('')}</ul><span class="small">Le périmètre (pédagogique / bâtiment) limite ce qu’un compte voit et modifie. L’expiration désactive automatiquement les comptes temporaires (stagiaires, prestataires). Après 5 mots de passe erronés, le compte est verrouillé 15 minutes.</span></div>` : ''}${table(cols, rows)}`);
 }
 function usForm(id) {
   const adm = can('users');
   const cur = id ? S.users.find((u) => u.id === Number(id)) : { role: adm ? 'utilisateur' : 'apprenant', perimetre: 'tous' };
   const sbOpts = (S.sbList || []).map((x) => [x.id, x.nom]);
-  formModal({ title: id ? 'Modifier le compte' : adm ? 'Nouvel utilisateur' : 'Nouvel apprenant', values: { ...cur, expire_le: cur.expire_le },
+  formModal({ title: id ? 'Modifier le compte' : adm ? 'Nouvel utilisateur' : 'Nouvel apprenti', values: { ...cur, expire_le: cur.expire_le },
     note: id ? 'Renseigner un mot de passe réinitialise le compte (changement exigé à la prochaine connexion).' : 'Le mot de passe est temporaire : la personne devra le changer à sa première connexion.',
-    fields: [{ k: 'prenom', label: 'Prénom' }, { k: 'nom', label: 'Nom', req: true }, { k: 'email', label: 'Email', type: 'email', req: true },
+    fields: [{ k: 'prenom', label: 'Prénom' }, { k: 'nom', label: 'Nom', req: true }, { k: 'email', label: adm ? 'Email (ou identifiant pour un apprenti)' : 'Identifiant', req: true },
       ...(adm ? [{ k: 'role', label: 'Profil', type: 'select', req: true, options: entries(L.role) }, { k: 'perimetre', label: 'Périmètre', type: 'select', req: true, options: entries(L.perimetre) }] : []),
-      { k: 'sandbox_id', label: 'Bac à sable (apprenants)', type: 'select', req: !adm, options: sbOpts, hint: adm ? 'Obligatoire pour le profil Apprenant' : '' },
+      { k: 'section', label: 'Section (apprentis)' },
+      { k: 'sandbox_id', label: 'Bac à sable (apprentis)', type: 'select', options: sbOpts, hint: adm ? 'Vide = l’apprenti travaille sur le parc réel, ses modifications étant soumises à validation' : '' },
       { k: 'expire_le', label: 'Expiration du compte', type: 'date', hint: 'Facultatif' },
       ...(id ? [{ k: 'actif', label: 'Compte actif', type: 'checkbox' }, { k: 'deverrouiller', label: 'Déverrouiller le compte', type: 'checkbox' }] : []),
       { k: 'password', label: id ? 'Nouveau mot de passe (facultatif)' : 'Mot de passe temporaire (10 car. min.)', type: 'password', req: !id }],
@@ -524,11 +582,11 @@ function usForm(id) {
 async function vSandboxes() {
   const rows = await api('sandboxes'); S.sbRows = rows;
   const cols = [{ label: 'Bac à sable', h: (r) => `<b>${esc(r.nom)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Scénario', h: (r) => esc(r.scenario || (r.cloner ? 'Copie du parc réel' : '—')) },
-    { label: 'Formateur', k: 'formateur' }, { label: 'Apprenants', k: 'apprenants' }, { label: 'Équip. / interv.', h: (r) => `${r.equipements} / ${r.interventions}` },
+    { label: 'Formateur', k: 'formateur' }, { label: 'Apprentis', k: 'apprenants' }, { label: 'Équip. / interv.', h: (r) => `${r.equipements} / ${r.interventions}` },
     { label: 'État', h: (r) => (r.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Désactivé</span>') },
     { label: '', h: (r) => `<button class="btn sm" data-act="sb-open" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Ouvrir</button> <button class="btn sec sm" data-act="sb-bilan" data-id="${r.id}">Bilan</button> <button class="btn sec sm" data-act="sb-reset" data-id="${r.id}">Réinitialiser</button> <button class="btn sec sm" data-act="sb-toggle" data-id="${r.id}">${r.actif ? 'Désactiver' : 'Activer'}</button> <button class="btn dng sm" data-act="sb-del" data-id="${r.id}">Suppr.</button>` }];
   view(`<div class="pagehead"><h1>Bacs à sable</h1><button class="btn" data-act="sb-new">+ Nouveau bac à sable</button></div>
-   <div class="card" style="margin-bottom:1rem">Un bac à sable est une copie <b>isolée</b> du parc, avec ses propres équipements, stocks, interventions et plans. Les apprenants y ont tous les droits sans jamais toucher la production. « Ouvrir » vous y place pour préparer ou corriger ; « Réinitialiser » restaure le scénario de départ.</div>${table(cols, rows)}`);
+   <div class="card" style="margin-bottom:1rem">Un bac à sable est une copie <b>isolée</b> du parc, avec ses propres équipements, stocks, interventions et plans. Les apprentis y ont tous les droits sans jamais toucher la production. « Ouvrir » vous y place pour préparer ou corriger ; « Réinitialiser » restaure le scénario de départ.</div>${table(cols, rows)}`);
 }
 async function sbForm() {
   const scs = await api('scenarios');
@@ -539,7 +597,7 @@ async function sbForm() {
 }
 async function sbBilan(id) {
   const d = await api(`sandboxes/${id}/bilan`);
-  openModal(`${head('Bilan · ' + esc(d.sandbox.nom))}${table([{ label: 'Apprenant', k: 'nom' }, { label: 'Demandes', k: 'demandees' }, { label: 'Assignées', k: 'assignees' }, { label: 'Terminées', k: 'terminees' }, { label: 'Commentaires', k: 'commentaires' }, { label: 'Actions', k: 'actions' }, { label: 'Dernière connexion', h: (r) => fmtDT(r.last_login) }], d.apprenants)}
+  openModal(`${head('Bilan · ' + esc(d.sandbox.nom))}${table([{ label: 'Apprenti', k: 'nom' }, { label: 'Demandes', k: 'demandees' }, { label: 'Assignées', k: 'assignees' }, { label: 'Terminées', k: 'terminees' }, { label: 'Commentaires', k: 'commentaires' }, { label: 'Actions', k: 'actions' }, { label: 'Dernière connexion', h: (r) => fmtDT(r.last_login) }], d.apprenants)}
    <div class="actions"><button class="btn sec" data-act="close">Fermer</button></div>`, true);
 }
 const SC_TEMPLATE = {
@@ -560,7 +618,7 @@ function scForm(id) {
   const cur = id ? S.scRows.find((x) => x.id === Number(id)) : { contenu: SC_TEMPLATE };
   formModal({ title: id ? 'Modifier le scénario' : 'Nouveau scénario', values: { ...cur, contenu: JSON.stringify(cur.contenu, null, 2) },
     fields: [{ k: 'titre', label: 'Titre', req: true }, { k: 'niveau', label: 'Niveau / public (ex. L3, ING1)' }, { k: 'description', label: 'Description', type: 'textarea', full: true },
-      { k: 'consignes', label: 'Consignes pour les apprenants', type: 'textarea', full: true },
+      { k: 'consignes', label: 'Consignes pour les apprentis', type: 'textarea', full: true },
       { k: 'contenu', label: 'Contenu (JSON : equipements, stocks, interventions, plans)', type: 'textarea', full: true, req: true }],
     onSubmit: async (d) => { if (id) await api('scenarios/' + id, 'PUT', d); else await api('scenarios', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
@@ -605,13 +663,22 @@ const A = {
   'ref-del': async (d) => { if (askDel('cet élément')) { await api(`${d.t}/${d.id}`, 'DELETE'); render(); } },
   'us-new': () => usForm(), 'us-edit': (d) => usForm(d.id),
   scan: () => scan(),
+  'us-quick': () => quickForm(),
+  'pr-ok': async (d) => { await api(`propositions/${d.id}/valider`, 'POST', {}); toast('Modification validée et appliquée'); await shell(); render(); },
+  'pr-no': (d) => refuseForm(d.id),
+  'pr-back': async (d) => { await api(`propositions/${d.id}/retirer`, 'POST', {}); toast('Proposition retirée'); render(); },
+  'pr-all': async () => {
+    const todo = (S.props || []).filter((r) => r.statut === 'en_attente'); if (!confirm(`Valider les ${todo.length} propositions affichées ?`)) return;
+    let ok = 0; for (const r of todo) { try { await api(`propositions/${r.id}/valider`, 'POST', {}); ok++; } catch { /* reste en attente avec son erreur */ } }
+    toast(`${ok}/${todo.length} propositions appliquées`); await shell(); render();
+  },
   consignes: () => openModal(`${head('Consignes')}<h3>${esc(S.sandbox.nom)}</h3><p style="white-space:pre-wrap">${esc(S.sandbox.description || '')}</p><p style="white-space:pre-wrap">${esc(S.sandbox.consignes || '')}</p><div class="actions"><button class="btn" data-act="close">Compris</button></div>`),
   'sb-new': () => sbForm(),
   'sb-open': async (d) => { S.sb = d.id; store.set('marcel_sb', d.id); location.hash = '#/dashboard'; await boot(); },
   'sb-bilan': (d) => sbBilan(d.id),
-  'sb-reset': async (d) => { if (confirm('Réinitialiser ce bac à sable ? Tout le travail des apprenants sera effacé et le scénario de départ restauré.')) { await api(`sandboxes/${d.id}/reset`, 'POST', {}); toast('Bac à sable réinitialisé'); render(); } },
+  'sb-reset': async (d) => { if (confirm('Réinitialiser ce bac à sable ? Tout le travail des apprentis sera effacé et le scénario de départ restauré.')) { await api(`sandboxes/${d.id}/reset`, 'POST', {}); toast('Bac à sable réinitialisé'); render(); } },
   'sb-toggle': async (d) => { const r = S.sbRows.find((x) => x.id === Number(d.id)); await api('sandboxes/' + d.id, 'PUT', { actif: !r.actif }); await shell(); onHash(); },
-  'sb-del': async (d) => { if (askDel('ce bac à sable, ses données et ses comptes apprenants')) { await api('sandboxes/' + d.id, 'DELETE'); if (String(S.sb) === String(d.id)) { S.sb = null; store.set('marcel_sb', null); await boot(); } else { await shell(); onHash(); } } },
+  'sb-del': async (d) => { if (askDel('ce bac à sable, ses données et ses comptes apprentis')) { await api('sandboxes/' + d.id, 'DELETE'); if (String(S.sb) === String(d.id)) { S.sb = null; store.set('marcel_sb', null); await boot(); } else { await shell(); onHash(); } } },
   'sc-new': () => scForm(), 'sc-edit': (d) => scForm(d.id),
   'sc-del': async (d) => { if (askDel('ce scénario')) { await api('scenarios/' + d.id, 'DELETE'); render(); } },
   'us-del': async (d) => { if (askDel('ce compte')) { await api('users/' + d.id, 'DELETE'); render(); } },
