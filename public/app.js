@@ -218,8 +218,8 @@ const pwScreen = () => authScreen('Nouveau mot de passe', 'Pour des raisons de s
 const NAV = [
   ['dashboard', 'Tableau de bord', () => true], ['equipements', 'Équipements', () => true], ['stocks', 'Stocks', () => !can('iv.own') || can('st.w')],
   ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
-  ['referentiels', 'Sites & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
-  ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Bacs à sable', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
+  ['referentiels', 'Sites, zones & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
+  ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Projets (bacs à sable)', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
   ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants'), 'Administration'], ['journal', 'Journal', () => can('journal')],
 ];
 const isAppPrenti = () => S.user && S.user.role === 'apprenant' && !S.sandbox;
@@ -375,36 +375,41 @@ const ST_COLS = [
   { label: 'Référence', k: 'reference' }, { label: 'Désignation', k: 'designation' }, { label: 'Type', h: (r) => esc(L.stockType[r.type]), t: (r) => L.stockType[r.type] },
   { label: 'Domaine', h: (r) => badge('domaine', r.domaine), t: (r) => L.domaine[r.domaine] },
   { label: 'Quantité', h: (r) => `<span class="badge ${r.alerte ? 'b-warn' : 'b-ok'}">${num(r.quantite)} ${esc(r.unite)}</span>`, t: (r) => r.quantite },
-  { label: 'Seuil', h: (r) => num(r.seuil_alerte), t: (r) => r.seuil_alerte }, { label: 'Emplacement', k: 'emplacement' }, { label: 'Fournisseur', k: 'fournisseur' },
+  { label: 'Seuil', h: (r) => num(r.seuil_alerte), t: (r) => r.seuil_alerte }, { label: 'Répartition par zone', h: (r) => esc(r.repartition || '—'), t: (r) => r.repartition || '' }, { label: 'Fournisseur', k: 'fournisseur' },
 ];
 async function vStocks() {
-  const f = F.st; const rows = await api('stocks?' + qs(f)); S.csv.st = { cols: ST_COLS, rows };
+  const f = F.st; const [rows, zones] = await Promise.all([api('stocks?' + qs(f)), api('zones').catch(() => [])]); S.zones = zones; S.csv.st = { cols: ST_COLS, rows };
   view(`<div class="pagehead"><h1>Stocks</h1>${can('st.w') ? '<button class="btn" data-act="st-new">+ Nouvel article</button>' : ''}<button class="btn sec" data-act="csv" data-n="st">Export CSV</button></div>
    <div class="filters">${seg('st', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${sel('st', 'type', L.stockType, 'Tous types')}
-   ${sel('st', 'alerte', [['1', 'Sous le seuil']], 'Tous niveaux')}${search('st')}<span class="small">${rows.length} article(s)</span></div>
+   ${sel('st', 'zone', zones.map((z) => [z.id, z.nom]), 'Toutes zones')}${sel('st', 'alerte', [['1', 'Sous le seuil']], 'Tous niveaux')}${search('st')}<span class="small">${rows.length} article(s)</span></div>
    ${table(ST_COLS, rows, (r) => `data-act="st-open" data-id="${r.id}"`)}`);
 }
-function stFields() {
+function stFields(edit) {
   return [
     { k: 'designation', label: 'Désignation', req: true }, { k: 'reference', label: 'Référence', req: true },
     { k: 'type', label: 'Type', type: 'select', req: true, def: 'piece', options: entries(L.stockType) }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) },
-    { k: 'quantite', label: 'Quantité en stock', type: 'number', req: true, def: 0 }, { k: 'unite', label: 'Unité', req: true, def: 'u' },
-    { k: 'seuil_alerte', label: "Seuil d'alerte", type: 'number', def: 0, hint: '0 = pas d’alerte' }, { k: 'emplacement', label: 'Emplacement' },
+    ...(edit ? [] : [{ k: 'quantite', label: 'Quantité initiale', type: 'number', req: true, def: 0 }, { k: 'zone_id', label: 'Zone de stockage', type: 'select', options: (S.zones || []).map((z) => [z.id, z.nom]), hint: 'Vide = « Non affecté ». Les mouvements et transferts se font ensuite depuis la fiche.' }]),
+    { k: 'unite', label: 'Unité', req: true, def: 'u' },
+    { k: 'seuil_alerte', label: "Seuil d'alerte (total)", type: 'number', def: 0, hint: '0 = pas d’alerte' }, { k: 'emplacement', label: 'Précision d’emplacement', hint: 'Facultatif : étagère, bac, tiroir…' },
     { k: 'fournisseur', label: 'Fournisseur' }, { k: 'notes', label: 'Notes', type: 'textarea', full: true },
   ];
 }
 async function stOpen(id) {
-  const [s, mv] = await Promise.all([api('stocks/' + id), api(`stocks/${id}/mouvements`)]);
+  const [s, mv, nv] = await Promise.all([api('stocks/' + id), api(`stocks/${id}/mouvements`), api(`stocks/${id}/niveaux`)]);
+  const zopt = (list) => list.map((z) => `<option value="${z.zone_id}">${esc(z.zone)}${Number(z.quantite) > 0 ? ` (${num(z.quantite)})` : ''}</option>`).join('');
   openModal(`${head(`${esc(s.designation)}`)}<div>${badge('domaine', s.domaine)} <span class="badge">${esc(L.stockType[s.type])}</span> <span class="badge ${s.alerte ? 'b-warn' : 'b-ok'}">${num(s.quantite)} ${esc(s.unite)}</span></div>
-   <dl class="dl"><dt>Référence</dt><dd>${esc(s.reference)}</dd><dt>Seuil d'alerte</dt><dd>${num(s.seuil_alerte)}</dd><dt>Emplacement</dt><dd>${esc(s.emplacement || '—')}</dd><dt>Fournisseur</dt><dd>${esc(s.fournisseur || '—')}</dd><dt>Notes</dt><dd>${esc(s.notes || '—')}</dd></dl>
-   ${can('st.w') ? `<div class="card" style="margin-bottom:1rem"><h3>Mouvement de stock</h3><div class="filters" style="margin:0"><input id="mq" type="number" step="any" min="0" placeholder="Quantité" aria-label="Quantité"><input id="mm" placeholder="Motif (facultatif)" aria-label="Motif" style="flex:1">
+   <dl class="dl"><dt>Référence</dt><dd>${esc(s.reference)}</dd><dt>Seuil d'alerte</dt><dd>${num(s.seuil_alerte)}</dd><dt>Précision</dt><dd>${esc(s.emplacement || '—')}</dd><dt>Fournisseur</dt><dd>${esc(s.fournisseur || '—')}</dd><dt>Notes</dt><dd>${esc(s.notes || '—')}</dd></dl>
+   <h3>Stock par zone</h3>${table([{ label: 'Zone', k: 'zone' }, { label: 'Quantité', h: (r) => `${num(r.quantite)} ${esc(s.unite)}` }], nv.filter((z) => Number(z.quantite) > 0))}
+   ${can('st.w') ? `<div class="card" style="margin:1rem 0"><h3>Mouvement de stock</h3><div class="filters" style="margin:0"><select id="mz" aria-label="Zone">${zopt(nv)}</select><input id="mq" type="number" step="any" min="0" placeholder="Quantité" aria-label="Quantité" style="width:110px"><input id="mm" placeholder="Motif (facultatif)" aria-label="Motif" style="flex:1">
    <button class="btn sm" data-act="st-mv" data-id="${s.id}" data-sign="1">+ Entrée</button><button class="btn sec sm" data-act="st-mv" data-id="${s.id}" data-sign="-1">− Sortie</button></div></div>
+   <div class="card" style="margin-bottom:1rem"><h3>Transfert entre zones</h3><div class="filters" style="margin:0"><select id="tde" aria-label="De">${zopt(nv.filter((z) => Number(z.quantite) > 0))}</select><span>→</span><select id="tvr" aria-label="Vers">${zopt(nv)}</select><input id="tq" type="number" step="any" min="0" placeholder="Quantité" aria-label="Quantité" style="width:110px"><button class="btn sec sm" data-act="st-tr" data-id="${s.id}">Transférer</button></div></div>
    <div class="actions" style="justify-content:flex-start;margin:0 0 1rem"><button class="btn sec" data-act="st-edit" data-id="${s.id}">Modifier la fiche</button>${can('del') ? `<button class="btn dng" data-act="st-del" data-id="${s.id}">Supprimer</button>` : ''}</div>` : ''}
    <h3>Derniers mouvements</h3>${table([{ label: 'Date', h: (r) => fmtDT(r.created_at) }, { label: 'Quantité', h: (r) => `${r.delta > 0 ? '+' : ''}${num(r.delta)}` }, { label: 'Motif', k: 'motif' }, { label: 'Par', k: 'utilisateur' }], mv)}`, true);
 }
 async function stForm(id) {
+  if (!S.zones) S.zones = await api('zones').catch(() => []);
   const cur = id ? await api('stocks/' + id) : {};
-  formModal({ title: id ? 'Modifier l’article' : 'Nouvel article', fields: stFields(), values: cur, note: id ? 'Une modification de quantité est enregistrée comme « correction de fiche » dans l’historique.' : '',
+  formModal({ title: id ? 'Modifier l’article' : 'Nouvel article', fields: stFields(!!id), values: cur, note: id ? 'Les quantités se modifient par mouvement ou transfert depuis la fiche de l’article.' : '',
     onSubmit: async (d) => { if (id) await api('stocks/' + id, 'PUT', d); else await api('stocks', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 
@@ -440,7 +445,7 @@ const NEXT = { demandee: [['planifiee', 'Planifier'], ['en_cours', 'Démarrer'],
 async function ivOpen(id) {
   const d = await api(`interventions/${id}/detail`); const i = d.intervention;
   const wr = can('iv.w'); const own = can('iv.own') && i.assigne_id === S.user.id;
-  const stocks = wr ? await api('stocks') : [];
+  const stocks = wr ? await api('stocks') : []; if (wr && !S.zones) S.zones = await api('zones').catch(() => []);
   openModal(`${head(`#${i.id} · ${esc(i.titre)}`)}
    <div>${badge('statutIn', i.statut)} ${badge('priorite', i.priorite)} <span class="badge">${esc(L.type[i.type])}</span> ${i.domaine ? badge('domaine', i.domaine) : ''} ${i.en_retard ? '<span class="badge b-warn">En retard</span>' : ''}</div>
    <dl class="dl"><dt>Équipement</dt><dd>${esc(i.equipement_code ? `${i.equipement_code} · ${i.equipement_nom}` : '—')}</dd><dt>Demandeur</dt><dd>${esc(i.demandeur || '—')} · ${fmtDate(i.date_demande)}</dd>
@@ -448,7 +453,7 @@ async function ivOpen(id) {
    <dt>Description</dt><dd>${esc(i.description || '—')}</dd>${i.commentaire_cloture ? `<dt>Compte rendu</dt><dd>${esc(i.commentaire_cloture)}</dd>` : ''}</dl>
    ${wr || own ? `<div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${NEXT[i.statut].map(([s, l]) => `<button class="btn ${s === 'annulee' ? 'dng' : ''}" data-act="iv-status" data-id="${i.id}" data-s="${s}">${l}</button>`).join('')}${wr ? `<button class="btn sec" data-act="iv-edit" data-id="${i.id}">Modifier</button>` : ''}${can('del') ? `<button class="btn dng" data-act="iv-del" data-id="${i.id}">Supprimer</button>` : ''}</div>` : ''}
    <h3>Pièces et matières consommées</h3>${table([{ label: 'Référence', k: 'reference' }, { label: 'Désignation', k: 'designation' }, { label: 'Quantité', h: (r) => `${num(-r.delta)} ${esc(r.unite)}` }], d.pieces)}
-   ${wr ? `<div class="filters" style="margin-top:.5rem"><select id="ps" aria-label="Article">${stocks.map((s) => `<option value="${s.id}">${esc(s.designation)} (${num(s.quantite)} ${esc(s.unite)})</option>`).join('')}</select><input id="pq" type="number" min="0" step="any" placeholder="Quantité" aria-label="Quantité" style="width:110px"><button class="btn sm" data-act="iv-piece" data-id="${i.id}">Consommer</button></div>` : ''}
+   ${wr ? `<div class="filters" style="margin-top:.5rem"><select id="ps" aria-label="Article">${stocks.map((s) => `<option value="${s.id}">${esc(s.designation)} (${num(s.quantite)} ${esc(s.unite)})</option>`).join('')}</select><input id="pq" type="number" min="0" step="any" placeholder="Quantité" aria-label="Quantité" style="width:110px"><select id="pz" aria-label="Zone"><option value="">Zone : automatique</option>${(S.zones || []).map((z) => `<option value="${z.id}">${esc(z.nom)}</option>`).join('')}</select><button class="btn sm" data-act="iv-piece" data-id="${i.id}">Consommer</button></div>` : ''}
    <h3 style="margin-top:1rem">Suivi</h3>${d.commentaires.map((c) => `<div class="comment"><div class="small">${esc(c.auteur || '—')} · ${fmtDT(c.created_at)}</div>${esc(c.texte)}</div>`).join('') || '<p class="small">Aucun commentaire.</p>'}
    ${wr || own || (can('iv.c') && i.demandeur_id === S.user.id) ? `<div class="filters" style="margin-top:.5rem"><input id="cm" placeholder="Ajouter un commentaire…" style="flex:1" aria-label="Commentaire"><button class="btn sm" data-act="iv-comment" data-id="${i.id}">Envoyer</button></div>` : ''}`, true);
 }
@@ -475,22 +480,27 @@ async function plForm(id, eqId) {
 
 /* ---------- Référentiels ---------- */
 async function vReferentiels() {
-  await loadRefs();
+  await loadRefs(); S.zonesAll = await api('zones').catch(() => []);
   const lc = [{ label: 'Site / espace', h: (r) => (r.parent_id ? `<span class="small">${esc(r.parent)} ›</span> ${esc(r.nom)}` : `<b>${esc(r.nom)}</b> <span class="badge b-mag">Site</span>`) }, { label: 'Notes', k: 'notes' },
     ...(can('ref.w') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="ref-edit" data-t="lieux" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="lieux" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
   const cc = [{ label: 'Catégorie', k: 'nom' }, { label: 'Domaine', h: (r) => badge('domaine', r.domaine) },
     ...(can('ref.w') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="ref-edit" data-t="categories" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="categories" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
-  view(`<div class="pagehead"><h1>Lieux & catégories</h1></div><div class="grid2">
+  const zc = [{ label: 'Zone de stockage', h: (r) => `<b>${esc(r.nom)}</b>${r.par_defaut ? ' <span class="badge">Par défaut</span>' : ''}<div class="small">${esc(r.description || '')}</div>` }, { label: 'Rattachée à', h: (r) => esc(r.lieu || '—') }, { label: 'Articles', k: 'articles' },
+    ...(can('ref.w') ? [{ label: '', h: (r) => r.par_defaut ? '' : `<button class="btn sec sm" data-act="ref-edit" data-t="zones" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="zones" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
+  view(`<div class="pagehead"><h1>Lieux, zones & catégories</h1></div>
+   <div style="margin-bottom:1.5rem"><div class="pagehead"><h2 style="flex:1;margin:0">Zones de stockage</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="zones">+ Zone</button>' : ''}</div><p class="small">Chaque article de stock peut être réparti sur plusieurs zones (magasin, armoire d’atelier, local…). Une zone peut être rattachée à un site ou à un espace.</p>${table(zc, S.zonesAll)}</div><div class="grid2">
    <div><div class="pagehead"><h2 style="flex:1;margin:0">Sites & espaces</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="lieux">+ Site / espace</button>' : ''}</div>${table(lc, S.lieux)}</div>
    <div><div class="pagehead"><h2 style="flex:1;margin:0">Catégories</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="categories">+ Catégorie</button>' : ''}</div>${table(cc, S.cats)}</div></div>`);
 }
 function refForm(t, id) {
-  const cur = id ? (t === 'lieux' ? S.lieux : S.cats).find((x) => x.id === Number(id)) || {} : {};
-  const fields = t === 'lieux'
+  const cur = id ? (t === 'lieux' ? S.lieux : t === 'zones' ? S.zonesAll : S.cats).find((x) => x.id === Number(id)) || {} : {};
+  const fields = t === 'zones'
+    ? [{ k: 'nom', label: 'Nom (ex. Magasin maintenance Beauvais)', req: true, full: true }, { k: 'lieu_id', label: 'Rattachée à un site / espace', type: 'select', options: S.lieux.map((l) => [l.id, l.parent_id ? `${l.parent} › ${l.nom}` : l.nom]), full: true }, { k: 'description', label: 'Description', type: 'textarea', full: true }]
+    : t === 'lieux'
     ? [{ k: 'nom', label: 'Nom', req: true }, { k: 'parent_id', label: 'Site de rattachement', type: 'select', options: siteOpts().filter(([v]) => String(v) !== String(id)), hint: 'Vide = c’est un site (Beauvais, Amiens…). Renseigné = c’est un espace de ce site.' },
       { k: 'notes', label: 'Notes', type: 'textarea', full: true }]
     : [{ k: 'nom', label: 'Nom', req: true }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) }];
-  formModal({ title: (id ? 'Modifier ' : 'Ajouter ') + (t === 'lieux' ? 'un site / espace' : 'une catégorie'), fields, values: cur,
+  formModal({ title: (id ? 'Modifier ' : 'Ajouter ') + (t === 'lieux' ? 'un site / espace' : t === 'zones' ? 'une zone de stockage' : 'une catégorie'), fields, values: cur,
     onSubmit: async (d) => { if (id) await api(`${t}/${id}`, 'PUT', d); else await api(t, 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 
@@ -605,19 +615,20 @@ function usForm(id) {
 /* ---------- Bacs à sable & scénarios (pédagogie) ---------- */
 async function vSandboxes() {
   const rows = await api('sandboxes'); S.sbRows = rows;
-  const cols = [{ label: 'Bac à sable', h: (r) => `<b>${esc(r.nom)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Scénario', h: (r) => esc(r.scenario || (r.cloner ? 'Copie du parc réel' : '—')) },
+  const cols = [{ label: 'Projet', h: (r) => `<b>${esc(r.nom)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Section', h: (r) => r.section ? `<span class="badge b-mag">${esc(r.section)}</span>` : '<span class="small">Individuel</span>' }, { label: 'Scénario', h: (r) => esc(r.scenario || (r.cloner ? 'Copie du parc réel' : '—')) },
     { label: 'Formateur', k: 'formateur' }, { label: 'Apprentis', k: 'apprenants' }, { label: 'Équip. / interv.', h: (r) => `${r.equipements} / ${r.interventions}` },
     { label: 'État', h: (r) => (r.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Désactivé</span>') },
-    { label: '', h: (r) => `<button class="btn sm" data-act="sb-open" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Ouvrir</button> <button class="btn sec sm" data-act="sb-bilan" data-id="${r.id}">Bilan</button> <button class="btn sec sm" data-act="sb-reset" data-id="${r.id}">Réinitialiser</button> <button class="btn sec sm" data-act="sb-toggle" data-id="${r.id}">${r.actif ? 'Désactiver' : 'Activer'}</button> <button class="btn dng sm" data-act="sb-del" data-id="${r.id}">Suppr.</button>` }];
-  view(`<div class="pagehead"><h1>Bacs à sable</h1><button class="btn" data-act="sb-new">+ Nouveau bac à sable</button></div>
+    { label: '', h: (r) => `<button class="btn sm" data-act="sb-open" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Ouvrir</button> ${r.section ? `<button class="btn sec sm" data-act="sb-free" data-id="${r.id}">Libérer la section</button> ` : ''}<button class="btn sec sm" data-act="sb-bilan" data-id="${r.id}">Bilan</button> <button class="btn sec sm" data-act="sb-reset" data-id="${r.id}">Réinitialiser</button> <button class="btn sec sm" data-act="sb-toggle" data-id="${r.id}">${r.actif ? 'Désactiver' : 'Activer'}</button> <button class="btn dng sm" data-act="sb-del" data-id="${r.id}">Suppr.</button>` }];
+  view(`<div class="pagehead"><h1>Projets pédagogiques (bacs à sable)</h1><button class="btn" data-act="sb-new">+ Nouveau projet</button></div>
    <div class="card" style="margin-bottom:1rem">Un bac à sable est une copie <b>isolée</b> du parc, avec ses propres équipements, stocks, interventions et plans. Les apprentis y ont tous les droits sans jamais toucher la production. « Ouvrir » vous y place pour préparer ou corriger ; « Réinitialiser » restaure le scénario de départ.</div>${table(cols, rows)}`);
 }
 async function sbForm() {
-  const scs = await api('scenarios');
-  formModal({ title: 'Nouveau bac à sable', fields: [{ k: 'nom', label: 'Nom (ex. Groupe A — panne convoyeur)', req: true, full: true },
+  const [scs, secs] = await Promise.all([api('scenarios'), api('sections')]);
+  formModal({ title: 'Nouveau projet pédagogique', note: 'Avec une section, tous ses apprentis rejoignent ce projet immédiatement ; ils retrouvent le parc réel (avec validation) quand vous libérez la section.', fields: [{ k: 'nom', label: 'Nom (ex. BTS ATI 1 — dépannage convoyeur)', req: true, full: true },
+    { k: 'section', label: 'Section concernée', type: 'select', options: secs.filter((x) => x.formateur_id).map((x) => [x.nom, `${x.nom} (${x.apprentis} apprenti(s))`]), full: true, hint: 'Vide = projet individuel, à affecter apprenti par apprenti' },
     { k: 'scenario_id', label: 'Scénario de départ', type: 'select', options: scs.map((s) => [s.id, `${s.titre}${s.niveau ? ' · ' + s.niveau : ''}`]) },
     { k: 'cloner', label: 'Copier aussi le parc réel (équipements, stocks, plans)', type: 'checkbox' }, { k: 'description', label: 'Description', type: 'textarea', full: true }],
-  onSubmit: async (d) => { await api('sandboxes', 'POST', d); closeModal(); toast('Bac à sable créé'); await shell(); onHash(); } });
+  onSubmit: async (d) => { const r = await api('sandboxes', 'POST', d); closeModal(); toast(r.affectes ? `Projet créé · ${r.affectes} apprenti(s) affecté(s)` : 'Projet créé'); await shell(); onHash(); } });
 }
 async function sbBilan(id) {
   const d = await api(`sandboxes/${id}/bilan`);
@@ -665,9 +676,13 @@ const A = {
   'eq-del': async (d) => { if (askDel('cet équipement (ses interventions sont conservées)')) { await api('equipements/' + d.id, 'DELETE'); closeModal(); toast('Supprimé'); render(); } },
   'st-new': () => stForm(), 'st-open': (d) => stOpen(d.id), 'st-edit': (d) => stForm(d.id),
   'st-del': async (d) => { if (askDel('cet article')) { await api('stocks/' + d.id, 'DELETE'); closeModal(); toast('Supprimé'); render(); } },
+  'st-tr': async (d) => {
+    const q = Number($('#tq').value.replace(',', '.')); if (!q || q <= 0) throw new Error('Saisissez une quantité positive');
+    await api(`stocks/${d.id}/transfert`, 'POST', { de: $('#tde').value, vers: $('#tvr').value, quantite: q }); toast('Transfert enregistré'); await stOpen(d.id); render();
+  },
   'st-mv': async (d) => {
     const q = Number($('#mq').value.replace(',', '.')); if (!q || q <= 0) throw new Error('Saisissez une quantité positive');
-    await api(`stocks/${d.id}/mouvement`, 'POST', { delta: q * Number(d.sign), motif: $('#mm').value }); toast('Mouvement enregistré'); await stOpen(d.id); render();
+    await api(`stocks/${d.id}/mouvement`, 'POST', { delta: q * Number(d.sign), motif: $('#mm').value, zone_id: $('#mz').value }); toast('Mouvement enregistré'); await stOpen(d.id); render();
   },
   'iv-new': (d) => ivForm(null, d.eq), 'iv-open': (d) => ivOpen(d.id), 'iv-edit': (d) => ivForm(d.id),
   'iv-del': async (d) => { if (askDel('cette intervention')) { await api('interventions/' + d.id, 'DELETE'); closeModal(); toast('Supprimée'); render(); } },
@@ -678,7 +693,7 @@ const A = {
     } else { await api('interventions/' + d.id, 'PUT', { statut: d.s }); await ivOpen(d.id); render(); }
   },
   'iv-comment': async (d) => { const t = $('#cm').value.trim(); if (!t) return; await api(`interventions/${d.id}/commentaires`, 'POST', { texte: t }); await ivOpen(d.id); },
-  'iv-piece': async (d) => { await api(`interventions/${d.id}/pieces`, 'POST', { stock_id: $('#ps').value, quantite: $('#pq').value }); toast('Consommation enregistrée'); await ivOpen(d.id); },
+  'iv-piece': async (d) => { await api(`interventions/${d.id}/pieces`, 'POST', { stock_id: $('#ps').value, quantite: $('#pq').value, zone_id: $('#pz').value }); toast('Consommation enregistrée'); await ivOpen(d.id); },
   'pl-new': (d) => plForm(null, d.eq), 'pl-edit': (d) => plForm(d.id),
   'pl-del': async (d) => { if (askDel('ce plan')) { await api('plans/' + d.id, 'DELETE'); render(); } },
   'pl-gen': async (d) => { const r = await api(`plans/${d.id}/generer`, 'POST'); toast(`Intervention #${r.intervention_id} créée`); render(); },
@@ -699,6 +714,7 @@ const A = {
   },
   consignes: () => openModal(`${head('Consignes')}<h3>${esc(S.sandbox.nom)}</h3><p style="white-space:pre-wrap">${esc(S.sandbox.description || '')}</p><p style="white-space:pre-wrap">${esc(S.sandbox.consignes || '')}</p><div class="actions"><button class="btn" data-act="close">Compris</button></div>`),
   'sb-new': () => sbForm(),
+  'sb-free': async (d) => { if (confirm('Libérer la section ? Ses apprentis quittent ce projet et reviennent sur le parc réel (modifications soumises à validation).')) { const r = await api(`sandboxes/${d.id}/liberer`, 'POST', {}); toast(`${r.liberes} apprenti(s) libéré(s)`); render(); } },
   'sb-open': async (d) => { S.sb = d.id; store.set('marcel_sb', d.id); location.hash = '#/dashboard'; await boot(); },
   'sb-bilan': (d) => sbBilan(d.id),
   'sb-reset': async (d) => { if (confirm('Réinitialiser ce bac à sable ? Tout le travail des apprentis sera effacé et le scénario de départ restauré.')) { await api(`sandboxes/${d.id}/reset`, 'POST', {}); toast('Bac à sable réinitialisé'); render(); } },

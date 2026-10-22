@@ -57,7 +57,7 @@ const RES = {
   },
   stocks: {
     table: "stocks", alias: "s", key: "st", sb: true,
-    select: `SELECT s.*, (s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte) AS alerte`,
+    select: `SELECT s.*, (s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte) AS alerte, (SELECT string_agg(z.nom || ' : ' || trim_scale(n.quantite)::text, ' · ' ORDER BY z.nom) FROM stock_niveaux n JOIN zones_stockage z ON z.id=n.zone_id WHERE n.stock_id=s.id AND n.quantite>0) AS repartition`,
     from: `FROM stocks s`,
     fields: { reference: "text", designation: "text", type: "text", domaine: "text", quantite: "num", unite: "text", seuil_alerte: "num", emplacement: "text", fournisseur: "text", notes: "text" },
     required: ["reference", "designation"],
@@ -245,9 +245,13 @@ async function deployContenu(sbId, c) {
   }
   for (const st of lim(c.stocks)) {
     if (!st.reference || !st.designation) fail(400, "Scénario invalide : stock sans référence ou désignation");
-    await q(`INSERT INTO stocks (reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,sandbox_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    const nst = await q(`INSERT INTO stocks (reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,sandbox_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
       [st.reference, st.designation, st.type || "piece", st.domaine || "pedagogique", Number(st.quantite) || 0, st.unite || "u", Number(st.seuil_alerte) || 0, s(st.emplacement), s(st.fournisseur), s(st.notes), sbId]);
+    if ((Number(st.quantite) || 0) > 0) {
+      const zr = st.zone ? await q("SELECT id FROM zones_stockage WHERE nom=$1", [String(st.zone)]) : [];
+      await q("INSERT INTO stock_niveaux (stock_id, zone_id, quantite) VALUES ($1,$2,$3)", [nst[0].id, zr.length ? zr[0].id : await zoneDefaut(), Number(st.quantite)]);
+    }
   }
   for (const iv of lim(c.interventions)) {
     if (!iv.titre) fail(400, "Scénario invalide : intervention sans titre");
@@ -268,6 +272,9 @@ async function cloneProduction(sbId, perimetre) {
     SELECT code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,date_mise_service,statut,criticite,notes,$1 FROM equipements WHERE sandbox_id IS NULL${dom}`, [sbId]);
   await q(`INSERT INTO stocks (reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,sandbox_id)
     SELECT reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,$1 FROM stocks WHERE sandbox_id IS NULL${dom}`, [sbId]);
+  await q(`INSERT INTO stock_niveaux (stock_id, zone_id, quantite) SELECT ns.id, n.zone_id, n.quantite FROM stock_niveaux n
+    JOIN stocks os ON os.id=n.stock_id AND os.sandbox_id IS NULL${dom.replace("domaine", "os.domaine")}
+    JOIN stocks ns ON ns.reference=os.reference AND ns.sandbox_id=$1`, [sbId]);
   await q(`INSERT INTO plans_preventifs (titre,description,equipement_id,periodicite_jours,prochaine_date,actif,sandbox_id)
     SELECT p.titre,p.description,ne.id,p.periodicite_jours,p.prochaine_date,p.actif,$1 FROM plans_preventifs p
     JOIN equipements oe ON oe.id=p.equipement_id JOIN equipements ne ON ne.code=oe.code AND ne.sandbox_id=$1 WHERE p.sandbox_id IS NULL`, [sbId]);
@@ -286,6 +293,35 @@ async function mySandbox(ctx, id) {
   const sb = (await q("SELECT * FROM sandboxes WHERE id=$1", [id]))[0];
   if (!sb || (ctx.me.role !== "admin" && sb.formateur_id !== ctx.me.id)) fail(404, "Bac à sable introuvable");
   return sb;
+}
+
+// ---------------------------------------------------------------- Stocks par zone
+async function zoneDefaut() { return (await q("SELECT id FROM zones_stockage WHERE par_defaut LIMIT 1"))[0].id; }
+async function resolveZone(stockId, zoneId, delta) {
+  if (zoneId !== undefined && zoneId !== null && zoneId !== "") {
+    const id = idOf(String(zoneId));
+    if (!(await q("SELECT 1 FROM zones_stockage WHERE id=$1 AND actif", [id])).length) fail(404, "Zone de stockage introuvable");
+    return id;
+  }
+  const n = await q("SELECT zone_id FROM stock_niveaux WHERE stock_id=$1 AND quantite>0", [stockId]);
+  if (n.length === 0) { if (delta > 0) return await zoneDefaut(); fail(409, "Stock insuffisant"); }
+  if (n.length === 1) return n[0].zone_id;
+  fail(400, "Cet article est stocké dans plusieurs zones : précisez la zone");
+}
+async function moveStock(ctx, stockId, zoneId, delta, motif, interventionId = null) {
+  const z = await resolveZone(stockId, zoneId, delta);
+  const ok = delta > 0
+    ? await q("INSERT INTO stock_niveaux (stock_id, zone_id, quantite) VALUES ($1,$2,$3) ON CONFLICT (stock_id, zone_id) DO UPDATE SET quantite = stock_niveaux.quantite + $3 RETURNING quantite", [stockId, z, delta])
+    : await q("UPDATE stock_niveaux SET quantite = quantite + $3 WHERE stock_id=$1 AND zone_id=$2 AND quantite + $3 >= 0 RETURNING quantite", [stockId, z, delta]);
+  if (!ok.length) fail(409, "Stock insuffisant dans cette zone");
+  const tot = await q("UPDATE stocks SET quantite = quantite + $1, updated_at=now() WHERE id=$2 RETURNING quantite", [delta, stockId]);
+  await q("INSERT INTO mouvements_stock (stock_id, delta, motif, intervention_id, user_id, zone_id) VALUES ($1,$2,$3,$4,$5,$6)", [stockId, delta, motif, interventionId, ctx.me.id, z]);
+  return { quantite: tot[0].quantite, zone_id: z };
+}
+async function ownSection(ctx, nom) {
+  if (has(ctx, "users")) return;
+  const r = await q("SELECT 1 FROM sections WHERE nom=$1 AND formateur_id=$2", [nom, ctx.me.id]);
+  if (!r.length) fail(403, "Vous n'êtes pas le formateur référent de cette section");
 }
 
 // ---------------------------------------------------------------- Routeur API
@@ -581,6 +617,49 @@ async function handle(req, segs, url, inject) {
   }
 
   // ---------- Bacs à sable
+  if (a === "zones") {
+    if (method === "GET") {
+      if (has(ctx, "iv.own") && !has(ctx, "st.w")) fail(403, "Droits insuffisants pour cette action");
+      return json(await q(`SELECT z.*, COALESCE(pl.nom || ' › ' || l.nom, l.nom) AS lieu,
+        (SELECT count(*)::int FROM stock_niveaux n JOIN stocks st ON st.id=n.stock_id WHERE n.zone_id=z.id AND n.quantite>0 AND st.sandbox_id IS NULL) AS articles
+        FROM zones_stockage z LEFT JOIN lieux l ON l.id=z.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id ORDER BY z.par_defaut DESC, z.nom`));
+    }
+    need(ctx, "ref.w");
+    if (method === "POST" && !b) {
+      const body = await req.json(); const nom = String(body.nom || "").trim();
+      if (!nom) fail(400, "Champ obligatoire : nom");
+      if ((await q("SELECT 1 FROM zones_stockage WHERE lower(nom)=lower($1)", [nom])).length) fail(409, "Une zone porte déjà ce nom");
+      const r = await q("INSERT INTO zones_stockage (nom, lieu_id, description) VALUES ($1,$2,$3) RETURNING id", [nom, body.lieu_id ? idOf(String(body.lieu_id)) : null, s(body.description)]);
+      await log(ctx, "create", "zones", r[0].id, nom);
+      return json({ id: r[0].id }, 201);
+    }
+    if (method === "PUT" && b) {
+      const id = idOf(b); const body = await req.json(); const sets = [], vals = [];
+      if (body.nom !== undefined) { const nom = String(body.nom).trim(); if (!nom) fail(400, "Nom invalide"); vals.push(nom); sets.push(`nom=$${vals.length}`); }
+      if (body.lieu_id !== undefined) { vals.push(body.lieu_id ? idOf(String(body.lieu_id)) : null); sets.push(`lieu_id=$${vals.length}`); }
+      if (body.description !== undefined) { vals.push(s(body.description)); sets.push(`description=$${vals.length}`); }
+      if (body.actif !== undefined) { vals.push(!!body.actif); sets.push(`actif=$${vals.length}`); }
+      if (!sets.length) fail(400, "Rien à modifier");
+      vals.push(id);
+      const r = await q(`UPDATE zones_stockage SET ${sets.join(",")} WHERE id=$${vals.length} AND NOT (par_defaut AND ${body.actif === false ? "TRUE" : "FALSE"}) RETURNING id`, vals);
+      if (!r.length) fail(404, "Zone introuvable ou modification interdite");
+      await log(ctx, "update", "zones", id);
+      return json({ ok: true });
+    }
+    if (method === "DELETE" && b) {
+      need(ctx, "del");
+      const id = idOf(b);
+      const z = (await q("SELECT par_defaut FROM zones_stockage WHERE id=$1", [id]))[0];
+      if (!z) fail(404, "Zone introuvable");
+      if (z.par_defaut) fail(409, "La zone par défaut ne peut pas être supprimée");
+      if ((await q("SELECT 1 FROM stock_niveaux WHERE zone_id=$1 AND quantite>0 LIMIT 1", [id])).length) fail(409, "Cette zone contient du stock : transférez-le d'abord");
+      await q("DELETE FROM stock_niveaux WHERE zone_id=$1", [id]);
+      await q("DELETE FROM zones_stockage WHERE id=$1", [id]);
+      await log(ctx, "delete", "zones", id);
+      return json({ ok: true });
+    }
+  }
+
   if (a === "sandboxes") {
     need(ctx, "sandbox");
     const mineSql = me.role === "admin" ? "TRUE" : `s.formateur_id=${me.id}`;
@@ -596,11 +675,15 @@ async function handle(req, segs, url, inject) {
       const nom = String(body.nom || "").trim();
       if (!nom) fail(400, "Champ obligatoire : nom");
       const scid = body.scenario_id ? idOf(String(body.scenario_id)) : null;
-      const row = (await q("INSERT INTO sandboxes (nom,description,formateur_id,scenario_id,cloner) VALUES ($1,$2,$3,$4,$5) RETURNING *", [nom, s(body.description), me.id, scid, !!body.cloner]))[0];
+      const sec = s(body.section);
+      if (sec) await ownSection(ctx, sec);
+      const row = (await q("INSERT INTO sandboxes (nom,description,formateur_id,scenario_id,cloner,section) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *", [nom, s(body.description), me.id, scid, !!body.cloner, sec]))[0];
       try { await fillSandbox(row, me.perimetre); }
       catch (e) { await q("DELETE FROM sandboxes WHERE id=$1", [row.id]); throw e; }
-      await log(ctx, "create", "sandboxes", row.id, nom);
-      return json({ id: row.id }, 201);
+      let affectes = 0;
+      if (sec) affectes = (await q("UPDATE users SET sandbox_id=$1 WHERE role='apprenant' AND section=$2 RETURNING id", [row.id, sec])).length;
+      await log(ctx, "create", "sandboxes", row.id, sec ? `${nom} · ${sec}` : nom);
+      return json({ id: row.id, affectes }, 201);
     }
     const id = idOf(b);
     const sb = await mySandbox(ctx, id);
@@ -618,10 +701,23 @@ async function handle(req, segs, url, inject) {
       if (body.nom !== undefined) { vals.push(String(body.nom).trim()); sets.push(`nom=$${vals.length}`); }
       if (body.description !== undefined) { vals.push(s(body.description)); sets.push(`description=$${vals.length}`); }
       if (body.actif !== undefined) { vals.push(!!body.actif); sets.push(`actif=$${vals.length}`); }
+      if (body.section !== undefined) {
+        const sec = s(body.section);
+        if (sec) await ownSection(ctx, sec);
+        await q("UPDATE users SET sandbox_id=NULL WHERE sandbox_id=$1 AND role='apprenant'", [id]);
+        vals.push(sec); sets.push(`section=$${vals.length}`);
+        if (sec) await q("UPDATE users SET sandbox_id=$1 WHERE role='apprenant' AND section=$2", [id, sec]);
+      }
       if (!sets.length) fail(400, "Rien à modifier");
       vals.push(id);
       await q(`UPDATE sandboxes SET ${sets.join(",")} WHERE id=$${vals.length}`, vals);
       return json({ ok: true });
+    }
+    if (method === "POST" && c === "liberer") {
+      const n = (await q("UPDATE users SET sandbox_id=NULL WHERE sandbox_id=$1 AND role='apprenant' RETURNING id", [id])).length;
+      await q("UPDATE sandboxes SET section=NULL WHERE id=$1", [id]);
+      await log(ctx, "update", "sandboxes", id, `libération de ${n} apprenti(s)`);
+      return json({ liberes: n });
     }
     if (method === "GET" && c === "bilan") {
       const rows = await q(`SELECT u.id, TRIM(u.nom || ' ' || u.prenom) AS nom, u.last_login,
@@ -634,7 +730,8 @@ async function handle(req, segs, url, inject) {
       return json({ sandbox: sb, apprenants: rows });
     }
     if (method === "DELETE" && !c) {
-      await q("DELETE FROM users WHERE sandbox_id=$1 AND role='apprenant'", [id]);
+      if (sb.section) await q("UPDATE users SET sandbox_id=NULL WHERE sandbox_id=$1 AND role='apprenant'", [id]);
+      else await q("DELETE FROM users WHERE sandbox_id=$1 AND role='apprenant'", [id]);
       await q("DELETE FROM journal WHERE sandbox_id=$1", [id]);
       await q("DELETE FROM sandboxes WHERE id=$1", [id]);
       await log(ctx, "delete", "sandboxes", id, sb.nom);
@@ -662,6 +759,11 @@ async function handle(req, segs, url, inject) {
     if (!(await getOne(ctx, "stocks", id))) fail(404, "Introuvable");
     return json(await q(`SELECT m.*, ${NAME("u")} AS utilisateur FROM mouvements_stock m LEFT JOIN users u ON u.id=m.user_id WHERE m.stock_id=$1 ORDER BY m.id DESC LIMIT 100`, [id]));
   }
+  if (a === "stocks" && c === "niveaux" && method === "GET") {
+    const id = idOf(b);
+    if (!(await getOne(ctx, "stocks", id))) fail(404, "Introuvable");
+    return json(await q(`SELECT z.id AS zone_id, z.nom AS zone, COALESCE(n.quantite,0) AS quantite FROM zones_stockage z LEFT JOIN stock_niveaux n ON n.zone_id=z.id AND n.stock_id=$1 WHERE z.actif OR n.quantite>0 ORDER BY (COALESCE(n.quantite,0)>0) DESC, z.nom`, [id]));
+  }
   if (a === "stocks" && c === "mouvement" && method === "POST") {
     need(ctx, "st.w");
     const id = idOf(b);
@@ -669,11 +771,27 @@ async function handle(req, segs, url, inject) {
     const body = await req.json();
     const delta = Number(String(body.delta).replace(",", "."));
     if (!Number.isFinite(delta) || delta === 0) fail(400, "Quantité invalide");
-    const rows = await q("UPDATE stocks SET quantite = quantite + $1, updated_at=now() WHERE id=$2 AND quantite + $1 >= 0 RETURNING quantite", [delta, id]);
-    if (!rows.length) fail(409, "Stock insuffisant");
-    await q("INSERT INTO mouvements_stock (stock_id, delta, motif, user_id) VALUES ($1,$2,$3,$4)", [id, delta, String(body.motif || "").trim() || null, me.id]);
+    const r = await moveStock(ctx, id, body.zone_id, delta, String(body.motif || "").trim() || null);
     await log(ctx, "mouvement", "stocks", id, `${delta > 0 ? "+" : ""}${delta}`);
-    return json({ quantite: rows[0].quantite });
+    return json({ quantite: r.quantite });
+  }
+  if (a === "stocks" && c === "transfert" && method === "POST") {
+    need(ctx, "st.w");
+    const id = idOf(b);
+    if (!(await getOne(ctx, "stocks", id))) fail(404, "Article introuvable");
+    const body = await req.json();
+    const qte = Number(String(body.quantite).replace(",", "."));
+    if (!Number.isFinite(qte) || qte <= 0) fail(400, "Quantité invalide");
+    if (!body.de || !body.vers) fail(400, "Zones de départ et d'arrivée obligatoires");
+    const de = idOf(String(body.de)), vers = idOf(String(body.vers));
+    if (de === vers) fail(400, "Les deux zones sont identiques");
+    const zs = await q("SELECT id, nom FROM zones_stockage WHERE id IN ($1,$2) AND actif", [de, vers]);
+    if (zs.length !== 2) fail(404, "Zone de stockage introuvable");
+    const nm = (zid) => zs.find((z) => z.id === zid).nom;
+    await moveStock(ctx, id, de, -qte, `Transfert vers ${nm(vers)}`);
+    await moveStock(ctx, id, vers, qte, `Transfert depuis ${nm(de)}`);
+    await log(ctx, "transfert", "stocks", id, `${qte} ${nm(de)} → ${nm(vers)}`);
+    return json({ ok: true });
   }
 
   if (a === "interventions" && c === "detail" && method === "GET") {
@@ -704,9 +822,7 @@ async function handle(req, segs, url, inject) {
     const stockId = idOf(String(body.stock_id));
     if (!Number.isFinite(qte) || qte <= 0) fail(400, "Quantité invalide");
     if (!(await getOne(ctx, "stocks", stockId))) fail(404, "Article introuvable");
-    const rows = await q("UPDATE stocks SET quantite = quantite - $1, updated_at=now() WHERE id=$2 AND quantite >= $1 RETURNING id", [qte, stockId]);
-    if (!rows.length) fail(409, "Stock insuffisant");
-    await q("INSERT INTO mouvements_stock (stock_id, delta, motif, intervention_id, user_id) VALUES ($1,$2,$3,$4,$5)", [stockId, -qte, `Intervention #${id}`, id, me.id]);
+    await moveStock(ctx, stockId, body.zone_id, -qte, `Intervention #${id}`, id);
     await log(ctx, "consommation", "interventions", id, `stock ${stockId} -${qte}`);
     return json({ ok: true }, 201);
   }
@@ -747,6 +863,7 @@ async function handle(req, segs, url, inject) {
       if (url.searchParams.get("mine") === "1") { params.push(me.id); where.push(`(i.assigne_id=$${params.length} OR i.demandeur_id=$${params.length})`); }
     }
     if (a === "equipements" && url.searchParams.get("site")) { params.push(url.searchParams.get("site")); where.push(`(l.id=$${params.length} OR l.parent_id=$${params.length})`); }
+    if (a === "stocks" && url.searchParams.get("zone")) { params.push(idOf(url.searchParams.get("zone"))); where.push(`EXISTS (SELECT 1 FROM stock_niveaux n WHERE n.stock_id=s.id AND n.quantite>0 AND n.zone_id=$${params.length})`); }
     if (a === "stocks" && url.searchParams.get("alerte") === "1") where.push("(s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte)");
     return json(await q(`${d.select} ${d.from} ${whereOf(ctx, a, where)} ORDER BY ${d.order} LIMIT 2000`, params));
   }
@@ -785,6 +902,10 @@ async function handle(req, segs, url, inject) {
     if (d.sb && ctx.sb) { cols.push("sandbox_id"); vals.push(ctx.sb); }
     const rows = await q(`INSERT INTO ${d.table} (${cols.join(",")}) VALUES (${vals.map((_, i) => `$${i + 1}`).join(",")}) RETURNING id`, vals);
     if (a === "interventions") await q("UPDATE interventions SET date_cloture = CASE WHEN statut='terminee' THEN COALESCE(date_cloture, now()) ELSE NULL END WHERE id=$1", [rows[0].id]);
+    if (a === "stocks" && Number(gi("quantite")) > 0) {
+      const z = body.zone_id ? await resolveZone(rows[0].id, body.zone_id, 1) : await zoneDefaut();
+      await q("INSERT INTO stock_niveaux (stock_id, zone_id, quantite) VALUES ($1,$2,$3)", [rows[0].id, z, Number(gi("quantite"))]);
+    }
     await log(ctx, "create", a, rows[0].id, String(vals[0] ?? ""));
     return json(await getOne(ctx, a, rows[0].id), 201);
   }
@@ -800,19 +921,17 @@ async function handle(req, segs, url, inject) {
     }
     const body = await req.json();
     const { cols, vals } = coerce(d, body, true, only);
-    if (!cols.length) fail(400, "Rien à modifier");
+    let qtyDelta = null;
+    if (a === "stocks" && cols.includes("quantite")) { const k = cols.indexOf("quantite"); const nq = Number(vals[k]); cols.splice(k, 1); vals.splice(k, 1); qtyDelta = nq - Number(current.quantite); }
+    if (!cols.length && !qtyDelta) fail(400, "Rien à modifier");
     if (d.fields.domaine && cols.includes("domaine")) checkDomain(ctx, vals[cols.indexOf("domaine")]);
     if ((a === "interventions" || a === "plans") && cols.includes("equipement_id")) await checkEquip(vals[cols.indexOf("equipement_id")]);
-    const oldQty = a === "stocks" && cols.includes("quantite") ? Number(current.quantite) : null;
     const sets = cols.map((c2, i) => `${c2}=$${i + 1}`);
     if (["equipements", "stocks", "interventions"].includes(a)) sets.push("updated_at=now()");
     vals.push(id);
-    await q(`UPDATE ${d.table} SET ${sets.join(",")} WHERE id=$${vals.length}`, vals);
+    if (cols.length) await q(`UPDATE ${d.table} SET ${sets.join(",")} WHERE id=$${vals.length}`, vals);
     if (a === "interventions") await q("UPDATE interventions SET date_cloture = CASE WHEN statut='terminee' THEN COALESCE(date_cloture, now()) ELSE NULL END WHERE id=$1", [id]);
-    if (oldQty !== null) {
-      const newQty = Number(vals[cols.indexOf("quantite")]);
-      if (newQty !== oldQty) await q("INSERT INTO mouvements_stock (stock_id, delta, motif, user_id) VALUES ($1,$2,'Correction de fiche',$3)", [id, newQty - oldQty, me.id]);
-    }
+    if (qtyDelta) await moveStock(ctx, id, body.zone_id, qtyDelta, "Correction de fiche");
     await log(ctx, "update", a, id, cols.join(","));
     return json(await getOne(ctx, a, id));
   }
@@ -888,6 +1007,7 @@ async function proposer(ctx, req, segs) {
   const [a, b, c] = segs, d = RES[a], m = req.method;
   let verbe, cap;
   if (a === "stocks" && c === "mouvement") { verbe = "Mouvement de stock"; cap = "st.w"; }
+  else if (a === "stocks" && c === "transfert") { verbe = "Transfert de stock"; cap = "st.w"; }
   else if (a === "interventions" && c === "pieces") { verbe = "Pièce consommée sur"; cap = "iv.w"; }
   else if (a === "plans" && (c === "generer" || b === "generer-dus")) { verbe = "Générer le préventif de"; cap = "pl.w"; }
   else if (m === "POST" && !b) { verbe = "Créer"; cap = d.write; }

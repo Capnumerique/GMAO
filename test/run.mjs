@@ -277,6 +277,45 @@ r = await call("POST", `/api/propositions/${propNew}/valider`, null, fo.c); ck("
 r = await call("POST", `/api/propositions/${propNew}/valider`, null, fo2.c); ck("nouveau référent valide", r.s === 200);
 r = await call("POST", `/api/propositions/${(await call("POST", "/api/equipements", { nom: "Banc 3", domaine: "pedagogique" }, ap1)).j.id}/valider`, null, adm); ck("admin valide en l'absence du formateur", r.s === 200);
 
+// --- stocks par zone
+r = await call("POST", "/api/zones", { nom: "Magasin Beauvais" }, adm); ck("zone créée", r.s === 201, r.j); const zA = r.j.id;
+r = await call("POST", "/api/zones", { nom: "Armoire Caplab", description: "Compiègne" }, pil.c); ck("zone par pilote (ref.w)", r.s === 201, r.j); const zB = r.j.id;
+r = await call("POST", "/api/zones", { nom: "magasin beauvais" }, adm); ck("doublon de zone refusé", r.s === 409);
+r = await call("POST", "/api/zones", { nom: "X" }, ap1); ck("apprenti ne crée pas de zone", r.s === 403);
+r = await call("GET", "/api/zones", null, ap1); ck("apprenti lit les zones", r.s === 200 && r.j.length >= 3);
+r = await call("POST", "/api/stocks", { reference: "ZZ-1", designation: "Joint test", quantite: 10, domaine: "pedagogique", zone_id: zA }, pil.c); ck("stock créé dans une zone", r.s === 201, r.j); const zs = r.j.id;
+r = await call("GET", `/api/stocks/${zs}/niveaux`, null, pil.c); ck("niveau initial", Number(r.j.find((x) => x.zone_id === zA).quantite) === 10, r.j);
+r = await call("POST", `/api/stocks/${zs}/transfert`, { de: zA, vers: zB, quantite: 4 }, pil.c); ck("transfert", r.s === 200, r.j);
+r = await call("GET", `/api/stocks/${zs}/niveaux`, null, pil.c); ck("niveaux après transfert", Number(r.j.find((x) => x.zone_id === zA).quantite) === 6 && Number(r.j.find((x) => x.zone_id === zB).quantite) === 4, r.j);
+r = await call("GET", `/api/stocks/${zs}`, null, pil.c); ck("total inchangé par un transfert", Number(r.j.quantite) === 10 && /Armoire Caplab : 4/.test(r.j.repartition) && /Magasin Beauvais : 6/.test(r.j.repartition), r.j);
+r = await call("POST", `/api/stocks/${zs}/transfert`, { de: zB, vers: zA, quantite: 9 }, pil.c); ck("transfert > disponible refusé", r.s === 409);
+r = await call("POST", `/api/stocks/${zs}/mouvement`, { delta: -1 }, pil.c); ck("sortie sans zone si 2 zones refusée", r.s === 400, r.j);
+r = await call("POST", `/api/stocks/${zs}/mouvement`, { delta: -3, zone_id: zB }, pil.c); ck("sortie dans une zone", r.s === 200 && Number(r.j.quantite) === 7, r.j);
+r = await call("POST", `/api/stocks/${zs}/mouvement`, { delta: -5, zone_id: zB }, pil.c); ck("sortie > zone refusée", r.s === 409);
+r = await call("GET", `/api/stocks?zone=${zB}`, null, pil.c); ck("filtre par zone", r.j.length === 1 && r.j[0].id === zs, r.j.length);
+r = await call("PUT", `/api/stocks/${zs}`, { quantite: 8 }, pil.c); ck("correction de fiche en zone multiple refusée", r.s === 400, r.j);
+r = await call("PUT", `/api/stocks/${zs}`, { quantite: 8, zone_id: zA }, pil.c); ck("correction de fiche avec zone", r.s === 200 && Number(r.j.quantite) === 8, r.j);
+r = await call("DELETE", `/api/zones/${zA}`, null, adm); ck("zone non vide non supprimable", r.s === 409);
+r = await call("POST", `/api/stocks/${zs}/transfert`, { de: zA, vers: zB, quantite: 7 }, pil.c);
+r = await call("DELETE", `/api/zones/${zA}`, null, adm); ck("zone vide supprimable", r.s === 200, r.j);
+r = await call("DELETE", `/api/zones/${(await call("GET", "/api/zones", null, adm)).j.find((z) => z.par_defaut).id}`, null, adm); ck("zone par défaut protégée", r.s === 409);
+r = await call("POST", `/api/stocks/${zs}/transfert`, { de: zB, vers: zB, quantite: 1 }, pil.c); ck("transfert vers la même zone refusé", r.s === 400);
+r = await call("POST", `/api/stocks/${zs}/transfert`, { de: zB, vers: 99999, quantite: 1 }, ap1); ck("transfert d'apprenti proposé", r.s === 202, r.j);
+
+// --- bac à sable par section
+r = await call("POST", "/api/sandboxes", { nom: "Projet cellule", section: "BTS ATI 2" }, fo.c); ck("formateur non référent refusé", r.s === 403, r.j);
+const secNow = (await call("GET", "/api/sections", null, adm)).j;
+const mySec = secNow.find((s) => s.formateur_id === fo2.id);
+if (mySec) {
+  const nAp = mySec.apprentis; const avant = (await call("GET", "/api/users", null, fo2.c)).j.filter((u) => u.role === "apprenant").length;
+  r = await call("POST", "/api/sandboxes", { nom: "Projet section", section: mySec.nom, cloner: true }, fo2.c); ck("projet pour la section", r.s === 201 && r.j.affectes === nAp, r.j); const sbS = r.j.id;
+  r = await call("GET", "/api/sandboxes", null, fo2.c); ck("section affichée", r.j.find((x) => x.id === sbS).section === mySec.nom && r.j.find((x) => x.id === sbS).apprenants === nAp, r.j);
+  r = await call("POST", `/api/sandboxes/${sbS}/liberer`, null, fo2.c); ck("libération de la section", r.s === 200 && r.j.liberes === nAp, r.j);
+  r = await call("PUT", `/api/sandboxes/${sbS}`, { section: mySec.nom }, fo2.c); ck("réaffectation", r.s === 200);
+  r = await call("DELETE", `/api/sandboxes/${sbS}`, null, fo2.c); ck("supprimer un projet ne supprime pas les apprentis", r.s === 200);
+  r = await call("GET", "/api/users", null, fo2.c); ck("apprentis conservés", r.j.filter((u) => u.role === "apprenant").length === avant, r.j.length);
+} else ck("section avec référent attendue", false);
+
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
 r = await call("POST", "/api/equipements", { nom: "À supprimer", domaine: "batiment" }, adm); r = await call("DELETE", "/api/equipements/" + r.j.id, null, adm); ck("admin delete", r.s === 200);
