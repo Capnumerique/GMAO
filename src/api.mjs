@@ -287,6 +287,7 @@ async function fillSandbox(sb, perimetre) {
   if (sb.cloner) await cloneProduction(sb.id, perimetre);
 }
 async function wipeSandbox(id) {
+  await q("DELETE FROM documents WHERE sandbox_id=$1", [id]);
   for (const t of ["interventions", "plans_preventifs", "stocks", "equipements"]) await q(`DELETE FROM ${t} WHERE sandbox_id=$1`, [id]);
 }
 async function mySandbox(ctx, id) {
@@ -318,6 +319,12 @@ async function moveStock(ctx, stockId, zoneId, delta, motif, interventionId = nu
   await q("INSERT INTO mouvements_stock (stock_id, delta, motif, intervention_id, user_id, zone_id) VALUES ($1,$2,$3,$4,$5,$6)", [stockId, delta, motif, interventionId, ctx.me.id, z]);
   return { quantite: tot[0].quantite, zone_id: z };
 }
+const DOC_ENT = { equipement: "equipements", intervention: "interventions" };
+const DOC_MAX = 3 * 1024 * 1024, DOC_MAX_PAR_OBJET = 20;
+const DOC_EXT = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", txt: "text/plain", csv: "text/csv",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", odt: "application/vnd.oasis.opendocument.text", ods: "application/vnd.oasis.opendocument.spreadsheet",
+  dwg: "application/octet-stream", dxf: "application/octet-stream", stp: "application/octet-stream", step: "application/octet-stream" };
 const MAX_PROJETS = 5;
 async function checkQuotaProjets(section, exceptId = 0) {
   const n = Number((await q("SELECT count(*)::int AS n FROM sandboxes WHERE section=$1 AND actif AND id<>$2", [section, exceptId]))[0].n);
@@ -622,6 +629,58 @@ async function handle(req, segs, url, inject) {
   }
 
   // ---------- Bacs à sable
+  if (a === "documents") {
+    const ent = url.searchParams.get("entite"), eid = Number(url.searchParams.get("id"));
+    const parent = async (e, i, write) => {
+      const table = DOC_ENT[e]; if (!table || !Number.isInteger(i) || i <= 0) fail(400, "Objet invalide");
+      const row = await getOne(ctx, table, i); if (!row) fail(404, "Introuvable");
+      if (write) {
+        if (ctx.propose) fail(403, "Sur le parc réel, l'ajout de documents n'est pas ouvert aux apprentis : utilisez votre projet ou demandez à votre formateur");
+        const ok = e === "equipement" ? has(ctx, "eq.w") : (has(ctx, "iv.w") || (has(ctx, "iv.own") && row.assigne_id === me.id) || (has(ctx, "iv.c") && row.demandeur_id === me.id));
+        if (!ok) fail(403, "Droits insuffisants pour cette action");
+      }
+      return row;
+    };
+    if (method === "GET" && !b) {
+      await parent(ent, eid, false);
+      return json(await q(`SELECT d.id, d.nom, d.type_mime, d.taille, d.created_at, d.auteur_id, ${NAME("u")} AS auteur FROM documents d LEFT JOIN users u ON u.id=d.auteur_id
+        WHERE d.entite=$1 AND d.entite_id=$2 AND d.sandbox_id IS NOT DISTINCT FROM $3::int ORDER BY d.id DESC`, [ent, eid, ctx.sb || null]));
+    }
+    if (method === "POST" && !b) {
+      await parent(ent, eid, true);
+      const nom = String(url.searchParams.get("nom") || "").replace(/[\\/\u0000-\u001f]/g, "_").trim().slice(0, 120);
+      const ext = (nom.split(".").pop() || "").toLowerCase();
+      if (!nom || !DOC_EXT[ext]) fail(400, "Type de fichier non accepté (PDF, images, Office, texte, plans DWG/DXF/STEP)");
+      const buf = Buffer.from(await req.arrayBuffer());
+      if (!buf.length) fail(400, "Fichier vide");
+      if (buf.length > DOC_MAX) fail(413, "Fichier trop volumineux (3 Mo maximum)");
+      if (ext === "pdf" && buf.subarray(0, 4).toString("latin1") !== "%PDF") fail(400, "Ce fichier n'est pas un PDF valide");
+      if (ext === "png" && buf.subarray(1, 4).toString("latin1") !== "PNG") fail(400, "Ce fichier n'est pas une image PNG valide");
+      if ((ext === "jpg" || ext === "jpeg") && !(buf[0] === 0xff && buf[1] === 0xd8)) fail(400, "Ce fichier n'est pas une image JPEG valide");
+      const n = Number((await q("SELECT count(*)::int AS n FROM documents WHERE entite=$1 AND entite_id=$2 AND sandbox_id IS NOT DISTINCT FROM $3::int", [ent, eid, ctx.sb || null]))[0].n);
+      if (n >= DOC_MAX_PAR_OBJET) fail(409, `${DOC_MAX_PAR_OBJET} documents maximum par fiche`);
+      const r = await q("INSERT INTO documents (entite, entite_id, nom, type_mime, taille, contenu, auteur_id, sandbox_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id", [ent, eid, nom, DOC_EXT[ext], buf.length, buf.toString("base64"), me.id, ctx.sb || null]);
+      await log(ctx, "create", "documents", r[0].id, `${ent} #${eid} · ${nom}`);
+      return json({ id: r[0].id }, 201);
+    }
+    if (b) {
+      const id = idOf(b);
+      const d0 = (await q("SELECT * FROM documents WHERE id=$1 AND sandbox_id IS NOT DISTINCT FROM $2::int", [id, ctx.sb || null]))[0];
+      if (!d0) fail(404, "Document introuvable");
+      await parent(d0.entite, d0.entite_id, false);
+      if (method === "GET" && c === "fichier") {
+        return new Response(Buffer.from(d0.contenu, "base64"), { headers: { "content-type": d0.type_mime, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(d0.nom)}`, "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+      }
+      if (method === "DELETE" && !c) {
+        if (ctx.propose) fail(403, "Suppression de document non ouverte en mode parc réel");
+        if (!has(ctx, "del") && d0.auteur_id !== me.id) fail(403, "Seul l'auteur ou un responsable peut supprimer ce document");
+        await q("DELETE FROM documents WHERE id=$1", [id]);
+        await log(ctx, "delete", "documents", id, d0.nom);
+        return json({ ok: true });
+      }
+    }
+  }
+
   if (a === "zones") {
     if (method === "GET") {
       if (has(ctx, "iv.own") && !has(ctx, "st.w")) fail(403, "Droits insuffisants pour cette action");
@@ -964,6 +1023,8 @@ async function handle(req, segs, url, inject) {
     const id = idOf(b);
     if (!(await getOne(ctx, a, id))) fail(404, "Introuvable");
     if (a === "lieux" && (await q("SELECT 1 FROM lieux WHERE parent_id=$1 LIMIT 1", [id])).length) fail(409, "Ce site contient des espaces : supprimez-les d'abord");
+    if (a === "equipements") await q("DELETE FROM documents WHERE entite='intervention' AND entite_id IN (SELECT id FROM interventions WHERE equipement_id=$1)", [id]);
+    if (a === "equipements" || a === "interventions") await q("DELETE FROM documents WHERE entite=$1 AND entite_id=$2", [a === "equipements" ? "equipement" : "intervention", id]);
     await q(`DELETE FROM ${d.table} WHERE id=$1`, [id]);
     await log(ctx, "delete", a, id);
     return json({ ok: true });

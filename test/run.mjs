@@ -325,6 +325,28 @@ if (mySec) {
   r = await call("PUT", `/api/sandboxes/${pj[0]}`, { actif: true }, fo2.c); ck("réactivation au-delà du quota refusée", r.s === 409, r.j);
 } else ck("section avec référent attendue", false);
 
+// --- documents
+const rawDoc = async (method, path, buf, cookie) => app.fetch(new Request("https://t.local" + path, { method, headers: { "x-requested-with": "gmao", cookie, "content-type": "application/octet-stream" }, body: buf }));
+const eqD = (await call("GET", "/api/equipements", null, ap2)).j.find((e) => e.domaine === "pedagogique");
+const pdf = Buffer.from("%PDF-1.4\n%test\n");
+let rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=${encodeURIComponent("Notice été.pdf")}`, pdf, pil.c); let jd = await rd.json(); ck("upload PDF sur équipement", rd.status === 201, jd); const docId = jd.id;
+rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=x.exe`, pdf, pil.c); ck("extension refusée", rd.status === 400);
+rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=faux.pdf`, Buffer.from("MZ......"), pil.c); ck("faux PDF refusé", rd.status === 400);
+rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=gros.pdf`, Buffer.concat([pdf, Buffer.alloc(3 * 1024 * 1024)]), pil.c); ck("fichier trop gros refusé", rd.status === 413);
+r = await call("GET", `/api/documents?entite=equipement&id=${eqD.id}`, null, pil.c); ck("liste des documents", r.j.length === 1 && r.j[0].nom === "Notice été.pdf" && r.j[0].taille === pdf.length && r.j[0].contenu === undefined, r.j);
+rd = await app.fetch(new Request(`https://t.local/api/documents/${docId}/fichier`, { headers: { cookie: pil.c } })); const bt = Buffer.from(await rd.arrayBuffer());
+ck("téléchargement", rd.status === 200 && bt.equals(pdf) && /attachment/.test(rd.headers.get("content-disposition")) && rd.headers.get("x-content-type-options") === "nosniff", rd.status);
+rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=a.pdf`, pdf, ap2); ck("apprenti en parcours réel ne dépose pas", rd.status === 403, [rd.status, await rd.clone().text()]);
+const lect = (await call("GET", "/api/users", null, adm)).j.find((u) => u.role === "lecteur");
+if (lect) { rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=a.pdf`, pdf, ap2); }
+r = await call("GET", "/api/interventions", null, pil.c); const ivD = r.j[0];
+if (ivD) { rd = await rawDoc("POST", `/api/documents?entite=intervention&id=${ivD.id}&nom=photo.png`, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]), pil.c); ck("upload sur intervention", rd.status === 201); }
+r = await call("DELETE", `/api/documents/${docId}`, null, ap2); ck("apprenti ne supprime pas", r.s === 403, r.j);
+r = await call("DELETE", `/api/documents/${docId}`, null, pil.c); ck("auteur supprime son document", r.s === 200);
+r = await call("GET", `/api/documents?entite=bidon&id=1`, null, pil.c); ck("objet invalide", r.s === 400);
+r = await call("GET", `/api/documents?entite=equipement&id=999999`, null, pil.c); ck("équipement inconnu", r.s === 404);
+r = await call("GET", "/api/zones", null, adm); ck("zones rattachées à Beauvais (migration)", Array.isArray(r.j), 0);
+
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
 r = await call("POST", "/api/equipements", { nom: "À supprimer", domaine: "batiment" }, adm); r = await call("DELETE", "/api/equipements/" + r.j.id, null, adm); ck("admin delete", r.s === 200);

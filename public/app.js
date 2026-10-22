@@ -326,6 +326,12 @@ function eqFields() {
     { k: 'notes', label: 'Notes', type: 'textarea', full: true },
   ];
 }
+const fmtSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' Mo' : Math.max(1, Math.round(n / 1024)) + ' Ko');
+async function docsBlock(ent, id, canAdd) {
+  const rows = await api(`documents?entite=${ent}&id=${id}`).catch(() => []);
+  return `<h3 style="margin-top:1rem">Documents</h3>${rows.length ? `<ul class="rolehelp" style="list-style:none;padding:0">${rows.map((d) => `<li><button class="btn sec sm" data-act="doc-dl" data-id="${d.id}" data-nom="${esc(d.nom)}">📎 ${esc(d.nom)}</button> <span class="small">${fmtSize(d.taille)} · ${esc(d.auteur || '')} · ${fmtDate(d.created_at)}</span>${canAdd && (can('del') || d.auteur_id === S.user.id) ? ` <button class="btn dng sm" data-act="doc-del" data-id="${d.id}" data-ent="${ent}" data-eid="${id}">Suppr.</button>` : ''}</li>`).join('')}</ul>` : '<p class="small">Aucun document.</p>'}
+   ${canAdd ? `<div class="filters"><input type="file" id="docf" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.dwg,.dxf,.stp,.step" aria-label="Fichier"><button class="btn sec sm" data-act="doc-up" data-ent="${ent}" data-id="${id}">Ajouter</button></div><span class="small">PDF, images, Office, texte, plans DWG/DXF/STEP · 3 Mo maximum · 20 documents par fiche.</span>` : ''}`;
+}
 async function eqOpen(id) {
   const d = await api(`equipements/${id}/fiche`); const e = d.equipement;
   openModal(`${head(`${esc(e.code)} · ${esc(e.nom)}`)}
@@ -337,7 +343,8 @@ async function eqOpen(id) {
    ${can('eq.w') ? `<button class="btn sec" data-act="eq-edit" data-id="${e.id}">Modifier</button>` : ''}${can('pl.w') ? `<button class="btn sec" data-act="pl-new" data-eq="${e.id}">+ Plan préventif</button>` : ''}
    ${can('del') ? `<button class="btn dng" data-act="eq-del" data-id="${e.id}">Supprimer</button>` : ''}</div>
    <h3>Plans préventifs</h3>${table([{ label: 'Plan', k: 'titre' }, { label: 'Périodicité', h: (r) => `${r.periodicite_jours} j` }, { label: 'Prochaine', h: (r) => fmtDate(r.prochaine_date) }, { label: 'Actif', h: (r) => (r.actif ? 'Oui' : 'Non') }], d.plans)}
-   <h3 style="margin-top:1rem">Historique des interventions</h3>${table([{ label: '#', k: 'id' }, { label: 'Date', h: (r) => fmtDate(r.date_demande) }, { label: 'Titre', k: 'titre' }, { label: 'Type', h: (r) => esc(L.type[r.type]) }, { label: 'Statut', h: (r) => badge('statutIn', r.statut) }], d.interventions, (r) => `data-act="iv-open" data-id="${r.id}"`)}`, true);
+   <h3 style="margin-top:1rem">Historique des interventions</h3>${table([{ label: '#', k: 'id' }, { label: 'Date', h: (r) => fmtDate(r.date_demande) }, { label: 'Titre', k: 'titre' }, { label: 'Type', h: (r) => esc(L.type[r.type]) }, { label: 'Statut', h: (r) => badge('statutIn', r.statut) }], d.interventions, (r) => `data-act="iv-open" data-id="${r.id}"`)}
+   ${await docsBlock('equipement', e.id, can('eq.w') && !isAppPrenti())}`, true);
 }
 async function eqForm(id) {
   const cur = id ? await api('equipements/' + id) : {};
@@ -455,7 +462,8 @@ async function ivOpen(id) {
    <h3>Pièces et matières consommées</h3>${table([{ label: 'Référence', k: 'reference' }, { label: 'Désignation', k: 'designation' }, { label: 'Quantité', h: (r) => `${num(-r.delta)} ${esc(r.unite)}` }], d.pieces)}
    ${wr ? `<div class="filters" style="margin-top:.5rem"><select id="ps" aria-label="Article">${stocks.map((s) => `<option value="${s.id}">${esc(s.designation)} (${num(s.quantite)} ${esc(s.unite)})</option>`).join('')}</select><input id="pq" type="number" min="0" step="any" placeholder="Quantité" aria-label="Quantité" style="width:110px"><select id="pz" aria-label="Zone"><option value="">Zone : automatique</option>${(S.zones || []).map((z) => `<option value="${z.id}">${esc(z.nom)}</option>`).join('')}</select><button class="btn sm" data-act="iv-piece" data-id="${i.id}">Consommer</button></div>` : ''}
    <h3 style="margin-top:1rem">Suivi</h3>${d.commentaires.map((c) => `<div class="comment"><div class="small">${esc(c.auteur || '—')} · ${fmtDT(c.created_at)}</div>${esc(c.texte)}</div>`).join('') || '<p class="small">Aucun commentaire.</p>'}
-   ${wr || own || (can('iv.c') && i.demandeur_id === S.user.id) ? `<div class="filters" style="margin-top:.5rem"><input id="cm" placeholder="Ajouter un commentaire…" style="flex:1" aria-label="Commentaire"><button class="btn sm" data-act="iv-comment" data-id="${i.id}">Envoyer</button></div>` : ''}`, true);
+   ${wr || own || (can('iv.c') && i.demandeur_id === S.user.id) ? `<div class="filters" style="margin-top:.5rem"><input id="cm" placeholder="Ajouter un commentaire…" style="flex:1" aria-label="Commentaire"><button class="btn sm" data-act="iv-comment" data-id="${i.id}">Envoyer</button></div>` : ''}
+   ${await docsBlock('intervention', i.id, (wr || own || (can('iv.c') && i.demandeur_id === S.user.id)) && !isAppPrenti())}`, true);
 }
 
 /* ---------- Préventif ---------- */
@@ -677,6 +685,19 @@ const A = {
   'eq-del': async (d) => { if (askDel('cet équipement (ses interventions sont conservées)')) { await api('equipements/' + d.id, 'DELETE'); closeModal(); toast('Supprimé'); render(); } },
   'st-new': () => stForm(), 'st-open': (d) => stOpen(d.id), 'st-edit': (d) => stForm(d.id),
   'st-del': async (d) => { if (askDel('cet article')) { await api('stocks/' + d.id, 'DELETE'); closeModal(); toast('Supprimé'); render(); } },
+  'doc-dl': async (d) => {
+    const res = await fetch(`/api/documents/${d.id}/fichier`, { credentials: 'same-origin', headers: { 'x-requested-with': 'gmao', ...(S.sb ? { 'x-sandbox': S.sb } : {}) } });
+    if (!res.ok) throw new Error('Téléchargement impossible');
+    const url = URL.createObjectURL(await res.blob()); const a = document.createElement('a'); a.href = url; a.download = d.nom; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  },
+  'doc-up': async (d) => {
+    const f = $('#docf').files[0]; if (!f) throw new Error('Choisissez un fichier');
+    if (f.size > 3 * 1024 * 1024) throw new Error('Fichier trop volumineux (3 Mo maximum)');
+    const res = await fetch(`/api/documents?entite=${d.ent}&id=${d.id}&nom=${encodeURIComponent(f.name)}`, { method: 'POST', credentials: 'same-origin', headers: { 'x-requested-with': 'gmao', 'content-type': 'application/octet-stream', ...(S.sb ? { 'x-sandbox': S.sb } : {}) }, body: f });
+    const j = await res.json().catch(() => ({})); if (!res.ok) throw new Error(j.error || 'Envoi impossible');
+    toast('Document ajouté'); if (d.ent === 'equipement') await eqOpen(d.id); else await ivOpen(d.id);
+  },
+  'doc-del': async (d) => { if (askDel('ce document')) { await api('documents/' + d.id, 'DELETE'); toast('Document supprimé'); if (d.ent === 'equipement') await eqOpen(d.eid); else await ivOpen(d.eid); } },
   'st-tr': async (d) => {
     const q = Number($('#tq').value.replace(',', '.')); if (!q || q <= 0) throw new Error('Saisissez une quantité positive');
     await api(`stocks/${d.id}/transfert`, 'POST', { de: $('#tde').value, vers: $('#tvr').value, quantite: q }); toast('Transfert enregistré'); await stOpen(d.id); render();
