@@ -59,7 +59,7 @@ const RES = {
     table: "stocks", alias: "s", key: "st", sb: true,
     select: `SELECT s.*, (s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte) AS alerte, (SELECT string_agg(z.nom || ' : ' || trim_scale(n.quantite)::text, ' · ' ORDER BY z.nom) FROM stock_niveaux n JOIN zones_stockage z ON z.id=n.zone_id WHERE n.stock_id=s.id AND n.quantite>0) AS repartition`,
     from: `FROM stocks s`,
-    fields: { reference: "text", designation: "text", type: "text", domaine: "text", quantite: "num", unite: "text", seuil_alerte: "num", emplacement: "text", fournisseur: "text", notes: "text" },
+    fields: { reference: "text", designation: "text", type: "text", domaine: "text", quantite: "num", unite: "text", seuil_alerte: "num", prix_unitaire: "num", emplacement: "text", fournisseur: "text", notes: "text" },
     required: ["reference", "designation"],
     filters: { domaine: "s.domaine", type: "s.type" },
     search: ["s.designation", "s.reference", "s.fournisseur", "s.emplacement"],
@@ -270,8 +270,8 @@ async function cloneProduction(sbId, perimetre) {
   const dom = perimetre !== "tous" ? ` AND domaine='${perimetre}'` : "";
   await q(`INSERT INTO equipements (code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,date_mise_service,statut,criticite,notes,sandbox_id)
     SELECT code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,date_mise_service,statut,criticite,notes,$1 FROM equipements WHERE sandbox_id IS NULL${dom}`, [sbId]);
-  await q(`INSERT INTO stocks (reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,sandbox_id)
-    SELECT reference,designation,type,domaine,quantite,unite,seuil_alerte,emplacement,fournisseur,notes,$1 FROM stocks WHERE sandbox_id IS NULL${dom}`, [sbId]);
+  await q(`INSERT INTO stocks (reference,designation,type,domaine,quantite,unite,seuil_alerte,prix_unitaire,emplacement,fournisseur,notes,sandbox_id)
+    SELECT reference,designation,type,domaine,quantite,unite,seuil_alerte,prix_unitaire,emplacement,fournisseur,notes,$1 FROM stocks WHERE sandbox_id IS NULL${dom}`, [sbId]);
   await q(`INSERT INTO stock_niveaux (stock_id, zone_id, quantite) SELECT ns.id, n.zone_id, n.quantite FROM stock_niveaux n
     JOIN stocks os ON os.id=n.stock_id AND os.sandbox_id IS NULL${dom.replace("domaine", "os.domaine")}
     JOIN stocks ns ON ns.reference=os.reference AND ns.sandbox_id=$1`, [sbId]);
@@ -539,7 +539,14 @@ async function handle(req, segs, url, inject) {
   // ---------- Tableau de bord
   if (a === "dashboard") {
     if (!ctx.sb && has(ctx, "iv.w")) await autoGenerer();
-    const E = whereOf(ctx, "equipements"), S = whereOf(ctx, "stocks"), I = whereOf(ctx, "interventions"), P = whereOf(ctx, "plans");
+    let E = whereOf(ctx, "equipements"), S = whereOf(ctx, "stocks"), I = whereOf(ctx, "interventions"), P = whereOf(ctx, "plans");
+    const siteId = url.searchParams.get("site") ? idOf(url.searchParams.get("site")) : null;
+    if (siteId) {
+      const cE = `e.lieu_id IN (SELECT id FROM lieux WHERE id=${siteId} OR parent_id=${siteId})`;
+      const cS = `s.id IN (SELECT n.stock_id FROM stock_niveaux n JOIN zones_stockage z ON z.id=n.zone_id WHERE z.lieu_id IN (SELECT id FROM lieux WHERE id=${siteId} OR parent_id=${siteId}))`;
+      const wrap = (w, c) => (w ? `${w} AND ${c}` : `WHERE ${c}`);
+      E = wrap(E, cE); I = wrap(I, cE); P = wrap(P, cE); S = wrap(S, cS);
+    }
     const andI = (c) => (I ? `${I} AND ${c}` : `WHERE ${c}`);
     const andE = (c) => (E ? `${E} AND ${c}` : `WHERE ${c}`);
     const andS = (c) => (S ? `${S} AND ${c}` : `WHERE ${c}`);
@@ -565,6 +572,52 @@ async function handle(req, segs, url, inject) {
       q(`${RES.plans.select} ${RES.plans.from} ${andP("p.actif AND p.prochaine_date <= current_date + 14")} ORDER BY p.prochaine_date LIMIT 8`),
     ]);
     return json({ kpi, stocks, interventions, plans });
+  }
+
+  // ---------- Statistiques de maintenance
+  if (a === "statistiques" && method === "GET") {
+    need(ctx, "iv.w", "journal");
+    const jours = Math.min(730, Math.max(30, parseInt(url.searchParams.get("jours") || "365", 10) || 365));
+    const siteId = url.searchParams.get("site") ? idOf(url.searchParams.get("site")) : null;
+    const cSite = siteId ? `e.lieu_id IN (SELECT id FROM lieux WHERE id=${siteId} OR parent_id=${siteId})` : "TRUE";
+    const wrap = (w, ...c) => (w ? `${w} AND ${c.join(" AND ")}` : `WHERE ${c.join(" AND ")}`);
+    const I = whereOf(ctx, "interventions"), E = whereOf(ctx, "equipements");
+    const J = `LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id`;
+    const SID = `COALESCE(pl.id, l.id, 0)`, SNOM = `COALESCE(pl.nom, l.nom, 'Sans site')`;
+    const per = `i.date_demande > now() - interval '${jours} days'`;
+    const cost = (extra) => `SELECT COALESCE(sum(-m.delta * COALESCE(s.prix_unitaire,0)),0)::float8 AS cout, count(*) FILTER (WHERE s.prix_unitaire IS NULL)::int AS sans_prix FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id JOIN interventions i ON i.id=m.intervention_id LEFT JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "m.delta<0", `m.created_at > now() - interval '${jours} days'`, cSite)} ${extra || ""}`;
+    const [eqs, ivs, coutSite, top, mensuel, total] = await Promise.all([
+      q(`SELECT ${SID} AS site_id, ${SNOM} AS site, count(*)::int AS equipements, count(*) FILTER (WHERE e.statut='en_panne')::int AS en_panne FROM equipements e ${J} ${wrap(E, cSite)} GROUP BY 1,2`),
+      q(`SELECT ${SID} AS site_id, ${SNOM} AS site,
+          count(*) FILTER (WHERE i.statut IN ('demandee','planifiee','en_cours'))::int AS ouvertes,
+          count(*) FILTER (WHERE i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date)::int AS en_retard,
+          count(*) FILTER (WHERE i.type='curatif' AND ${per})::int AS pannes,
+          count(*) FILTER (WHERE i.type='preventif' AND ${per})::int AS preventives,
+          count(*) FILTER (WHERE i.statut='terminee' AND i.date_cloture > now() - interval '${jours} days')::int AS terminees,
+          round((avg(i.duree_heures) FILTER (WHERE i.statut='terminee' AND i.duree_heures IS NOT NULL AND i.date_cloture > now() - interval '${jours} days'))::numeric,1)::float8 AS mttr
+        FROM interventions i JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, cSite)} GROUP BY 1,2`),
+      q(`SELECT ${SID} AS site_id, COALESCE(sum(-m.delta * COALESCE(s.prix_unitaire,0)),0)::float8 AS cout
+        FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id JOIN interventions i ON i.id=m.intervention_id JOIN equipements e ON e.id=i.equipement_id ${J}
+        ${wrap(I, "m.delta<0", `m.created_at > now() - interval '${jours} days'`, cSite)} GROUP BY 1`),
+      q(`SELECT e.id, e.code, e.nom, count(*)::int AS pannes, round((avg(i.duree_heures))::numeric,1)::float8 AS mttr, round(${jours}::numeric / count(*), 0)::int AS intervalle_j,
+          (SELECT COALESCE(sum(-m.delta * COALESCE(s.prix_unitaire,0)),0)::float8 FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id JOIN interventions i2 ON i2.id=m.intervention_id
+            WHERE i2.equipement_id=e.id AND m.delta<0 AND m.created_at > now() - interval '${jours} days') AS cout
+        FROM interventions i JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "i.type='curatif'", per, cSite)} GROUP BY e.id, e.code, e.nom ORDER BY pannes DESC, e.code LIMIT 10`),
+      q(`SELECT to_char(date_trunc('month', i.date_demande),'YYYY-MM') AS mois, count(*) FILTER (WHERE i.type='curatif')::int AS curatif, count(*) FILTER (WHERE i.type='preventif')::int AS preventif, count(*) FILTER (WHERE i.type='amelioration')::int AS amelioration
+        FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "i.date_demande >= date_trunc('month', now()) - interval '11 months'", cSite)} GROUP BY 1 ORDER BY 1`),
+      q(cost()),
+    ]);
+    const map = new Map();
+    for (const r of eqs) map.set(r.site_id, { site_id: r.site_id, site: r.site, equipements: r.equipements, en_panne: r.en_panne, ouvertes: 0, en_retard: 0, pannes: 0, preventives: 0, terminees: 0, mttr: null, cout: 0 });
+    for (const r of ivs) { const o = map.get(r.site_id) || { site_id: r.site_id, site: r.site, equipements: 0, en_panne: 0 }; map.set(r.site_id, Object.assign({ cout: 0 }, o, { ouvertes: r.ouvertes, en_retard: r.en_retard, pannes: r.pannes, preventives: r.preventives, terminees: r.terminees, mttr: r.mttr })); }
+    for (const r of coutSite) { const o = map.get(r.site_id); if (o) o.cout = r.cout; }
+    const mois = []; const base = new Date(); base.setDate(1);
+    for (let k = 11; k >= 0; k--) { const d = new Date(base.getFullYear(), base.getMonth() - k, 1); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; mois.push(mensuel.find((m) => m.mois === key) || { mois: key, curatif: 0, preventif: 0, amelioration: 0 }); }
+    const sites = [...map.values()].sort((x, y) => String(x.site).localeCompare(String(y.site), "fr"));
+    const tot = sites.reduce((t, r) => ({ pannes: t.pannes + (r.pannes || 0), preventives: t.preventives + (r.preventives || 0) }), { pannes: 0, preventives: 0 });
+    const mt = sites.filter((r) => r.mttr !== null && r.terminees);
+    const mttr = mt.length ? Math.round((mt.reduce((x, r) => x + r.mttr * r.terminees, 0) / mt.reduce((x, r) => x + r.terminees, 0)) * 10) / 10 : null;
+    return json({ jours, site: siteId, synthese: { pannes: tot.pannes, preventives: tot.preventives, part_preventif: tot.pannes + tot.preventives ? Math.round((tot.preventives / (tot.pannes + tot.preventives)) * 100) : null, mttr, cout: total[0].cout, lignes_sans_prix: total[0].sans_prix }, sites, equipements: top, mensuel: mois });
   }
 
   // ---------- Utilisateurs (admin ; formateur : ses apprenants)

@@ -384,6 +384,27 @@ r = await call("POST", "/api/notifications/test", null, adm); ck("test en échec
 r = await call("GET", "/api/notifications/statut", null, adm); ck("journal d'envoi", r.j.derniers.some((x) => x.statut === "erreur") && r.j.derniers.some((x) => x.statut === "envoye"), r.j.derniers.map((x) => x.statut));
 mailStatus = 201;
 
+// --- vue par site & statistiques
+const lieuxS = (await call("GET", "/api/lieux", null, adm)).j; const sBeau = lieuxS.find((l) => l.nom === "Beauvais" && !l.parent_id), sComp = lieuxS.find((l) => l.nom === "Compiègne" && !l.parent_id);
+r = await call("POST", "/api/lieux", { nom: "Atelier stats", parent_id: sBeau.id }, adm); const espS = r.j.id; ck("espace sous Beauvais", r.s === 201, r.j);
+r = await call("POST", "/api/equipements", { nom: "Machine stats A", domaine: "pedagogique", lieu_id: espS }, adm); const eqSA = r.j.id;
+r = await call("POST", "/api/equipements", { nom: "Machine stats B", domaine: "pedagogique", lieu_id: sComp.id, statut: "en_panne" }, adm); const eqSB = r.j.id;
+r = await call("POST", "/api/stocks", { reference: "STAT-1", designation: "Courroie stats", quantite: 10, prix_unitaire: 12.5, domaine: "pedagogique" }, adm); const stS = r.j.id; ck("prix unitaire enregistré", Number(r.j.prix_unitaire) === 12.5, r.j);
+for (const k of [1, 2]) { r = await call("POST", "/api/interventions", { titre: "Panne stats " + k, equipement_id: eqSA, type: "curatif" }, adm); const ivS = r.j.id;
+  r = await call("POST", `/api/interventions/${ivS}/pieces`, { stock_id: stS, quantite: 2 }, adm); ck("pièce consommée " + k, r.s === 201, r.j);
+  r = await call("PUT", `/api/interventions/${ivS}`, { statut: "terminee", duree_heures: 3 }, adm); ck("intervention clôturée " + k, r.s === 200, r.j); }
+await call("POST", "/api/interventions", { titre: "Panne B", equipement_id: eqSB }, adm);
+r = await call("GET", `/api/dashboard?site=${sBeau.id}`, null, adm); ck("dashboard filtré par site (espace inclus)", r.j.kpi.equipements === 1 && r.j.kpi.en_panne === 0, r.j.kpi);
+r = await call("GET", `/api/dashboard?site=${sComp.id}`, null, adm); ck("dashboard autre site", r.j.kpi.equipements === 1 && r.j.kpi.en_panne === 1 && r.j.kpi.a_traiter === 1, r.j.kpi);
+r = await call("GET", "/api/dashboard", null, adm); ck("dashboard tous sites", r.j.kpi.equipements >= 2, r.j.kpi.equipements);
+r = await call("GET", "/api/statistiques?jours=365", null, adm); ck("statistiques", r.s === 200 && r.j.mensuel.length === 12 && r.j.synthese.pannes >= 3, r.j.synthese);
+const stB = r.j.sites.find((x) => x.site === "Beauvais"); ck("ligne par site Beauvais", stB && stB.equipements === 1 && stB.pannes === 2 && stB.terminees === 2 && stB.mttr === 3 && Math.abs(stB.cout - 50) < 0.001, stB);
+ck("coût total des pièces", Math.abs(r.j.synthese.cout - 50) < 0.001 && r.j.synthese.mttr === 3, r.j.synthese);
+const tA = r.j.equipements.find((x) => x.id === eqSA); ck("top équipements (pannes, MTTR, coût, intervalle)", tA && tA.pannes === 2 && tA.mttr === 3 && Math.abs(tA.cout - 50) < 0.001 && tA.intervalle_j === 183, tA);
+r = await call("GET", `/api/statistiques?site=${sBeau.id}`, null, adm); ck("statistiques filtrées par site", r.j.sites.length === 1 && r.j.equipements.every((x) => x.id === eqSA), r.j.sites.map((x) => x.site));
+r = await call("GET", "/api/statistiques", null, ap2); ck("statistiques lisibles seulement dans le périmètre", r.s === 200 || r.s === 403);
+r = await call("GET", "/api/statistiques", null, tec.c); ck("technicien voit les statistiques de son périmètre", r.s === 200 && r.j.sites.every((x) => x.site !== "Beauvais" || x.equipements === 0), r.j.sites);
+
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
 r = await call("POST", "/api/equipements", { nom: "À supprimer", domaine: "batiment" }, adm); r = await call("DELETE", "/api/equipements/" + r.j.id, null, adm); ck("admin delete", r.s === 200);

@@ -218,7 +218,7 @@ const pwScreen = () => authScreen('Nouveau mot de passe', 'Pour des raisons de s
 const NAV = [
   ['dashboard', 'Tableau de bord', () => true], ['equipements', 'Équipements', () => true], ['stocks', 'Stocks', () => !can('iv.own') || can('st.w')],
   ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
-  ['referentiels', 'Sites, zones & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
+  ['statistiques', 'Statistiques', () => can('iv.w') || can('journal')], ['referentiels', 'Sites, zones & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
   ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Projets (bacs à sable)', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
   ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants')], ['journal', 'Journal', () => can('journal')],
 ];
@@ -253,6 +253,7 @@ const ICONS = {
   scenarios: '<path d="M4 4h10a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4zM8 8h6"/>',
   utilisateurs: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M17 5a3.5 3.5 0 0 1 0 7M22 20c0-3-2-5-5-5.5"/>',
   sections: '<path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/>',
+  statistiques: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   journal: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   alerte: '<path d="M12 3l10 18H2zM12 10v5M12 18h.01"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
@@ -261,7 +262,7 @@ const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || I
 
 /* ---------- Routeur ---------- */
 let current = 'dashboard';
-const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
+const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, statistiques: vStats, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
 async function render() {
   document.querySelectorAll('nav.side a').forEach((a) => a.classList.toggle('on', a.dataset.nav === current));
   const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
@@ -287,13 +288,18 @@ window.addEventListener('hashchange', () => { if (S.user) onHash(); });
 
 /* ---------- Tableau de bord ---------- */
 async function vDashboard() {
-  const [d, sto] = await Promise.all([api('dashboard'), can('users') ? api('stockage').catch(() => null) : Promise.resolve(null)]); const k = d.kpi;
+  if (S.site === undefined) S.site = store.get('marcel_site') || '';
+  const [d, sto, sitesL] = await Promise.all([api('dashboard' + (S.site ? '?site=' + S.site : '')), can('users') ? api('stockage').catch(() => null) : Promise.resolve(null), api('lieux').then((l) => l.filter((x) => !x.parent_id)).catch(() => [])]); const k = d.kpi;
+  if (S.site && !sitesL.some((x) => String(x.id) === String(S.site))) S.site = '';
+  const siteNom = (sitesL.find((x) => String(x.id) === String(S.site)) || {}).nom;
+  const siteSel = `<label class="sitesel">Site <select data-sitesel aria-label="Site"><option value="">Tous les sites</option>${sitesL.map((x) => `<option value="${x.id}" ${String(x.id) === String(S.site) ? 'selected' : ''}>${esc(x.nom)}</option>`).join('')}</select></label>`;
   const tile = (n, label, href, color, ic) => `<a class="tile ${n > 0 ? color : 'ok'}" href="${href}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[n > 0 ? ic : 'check']}</svg><div><b data-count="${n ?? 0}">${n ?? 0}</b><span>${esc(label)}</span></div></a>`;
   const kpi = (n, label, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><b>${n ?? 0}</b><span>${esc(label)}</span></a>`;
   const hr = new Date().getHours(); const hello = hr < 6 || hr >= 18 ? 'Bonsoir' : 'Bonjour';
   const alertes = [k.en_panne > 0 && `<b>${k.en_panne}</b> équipement(s) en panne`, k.a_traiter > 0 && `<b>${k.a_traiter}</b> demande(s) à traiter`, k.en_retard > 0 && `<b>${k.en_retard}</b> intervention(s) en retard`].filter(Boolean);
   view(`<section class="hero"><div><h1>${hello} ${esc(S.user.prenom || S.user.nom)}</h1><div class="date">${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</div>
-    <p class="sub">${alertes.length ? 'À traiter aujourd’hui : ' + alertes.join(' · ') + '.' : 'Aucune urgence : le parc est sous contrôle.'}</p></div>
+    <div style="margin-top:.6rem">${siteSel}${siteNom ? ` <span class="badge" style="background:rgba(255,255,255,.2);color:#fff">Vue du site de ${esc(siteNom)}</span>` : ''}</div>
+    <p class="sub">${alertes.length ? 'À traiter aujourd’hui : ' + alertes.join(' · ') + '.' : (siteNom ? 'Aucune urgence sur le site de ' + siteNom + '.' : 'Aucune urgence : le parc est sous contrôle.')}</p></div>
     <div class="heroact">${can('iv.c') || can('iv.w') ? '<button class="btn" data-act="iv-new">+ Signaler un problème</button>' : ''}<a class="btn ghost" href="#/interventions" style="text-decoration:none">Interventions</a><a class="btn ghost" href="#/equipements" style="text-decoration:none">Équipements</a></div></section>
    <div class="tiles">
     ${tile(k.en_panne, 'Équipements en panne', '#/equipements?statut=en_panne', 'red', 'alerte')}
@@ -335,6 +341,34 @@ async function vDashboard() {
       requestAnimationFrame(step);
     });
   }
+}
+
+/* ---------- Statistiques ---------- */
+const eur = (n) => Number(n || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
+function monthChart(rows) {
+  const W = 760, H = 230, pl = 34, pb = 26, pt = 10, bw = (W - pl) / rows.length;
+  const max = Math.max(4, ...rows.map((r) => r.curatif + r.preventif + r.amelioration)); const sy = (H - pb - pt) / max;
+  const lab = (m) => MOIS[Number(m.slice(5)) - 1].slice(0, 3) + '.';
+  const ticks = [0, 0.5, 1].map((f) => Math.round(max * f));
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Interventions par mois">${ticks.map((t) => `<line x1="${pl}" x2="${W}" y1="${H - pb - t * sy}" y2="${H - pb - t * sy}" stroke="#e1e8ed"/><text x="${pl - 6}" y="${H - pb - t * sy + 4}" text-anchor="end" font-size="11" fill="#6B7479">${t}</text>`).join('')}
+   ${rows.map((r, i) => { let y = H - pb; const x = pl + i * bw + bw * 0.18, w = bw * 0.64; const seg = (v, c, n) => { if (!v) return ''; y -= v * sy; return `<rect x="${x}" y="${y}" width="${w}" height="${v * sy}" fill="${c}" rx="2"><title>${lab(r.mois)} ${r.mois.slice(0, 4)} · ${n} : ${v}</title></rect>`; };
+     return `${seg(r.curatif, '#E3051A', 'Curatif')}${seg(r.preventif, '#015B7D', 'Préventif')}${seg(r.amelioration, '#9db3bf', 'Amélioration')}<text x="${x + w / 2}" y="${H - 8}" text-anchor="middle" font-size="11" fill="#4A4A49">${lab(r.mois)}</text>`; }).join('')}</svg>`;
+}
+async function vStats() {
+  if (!S.statJ) S.statJ = '365'; if (S.site === undefined) S.site = store.get('marcel_site') || '';
+  const [d, sitesL] = await Promise.all([api(`statistiques?jours=${S.statJ}${S.site ? '&site=' + S.site : ''}`), api('lieux').then((l) => l.filter((x) => !x.parent_id)).catch(() => [])]);
+  const y = d.synthese; const maxP = Math.max(1, ...d.equipements.map((e) => e.pannes));
+  const tile = (v, label, cls) => `<div class="kpi ${cls || ''}"><b>${v}</b><span>${esc(label)}</span></div>`;
+  view(`<div class="pagehead"><h1>Statistiques de maintenance</h1></div>
+   <div class="filters"><label class="sitesel dark">Site <select data-sitesel aria-label="Site"><option value="">Tous les sites</option>${sitesL.map((x) => `<option value="${x.id}" ${String(x.id) === String(S.site) ? 'selected' : ''}>${esc(x.nom)}</option>`).join('')}</select></label>
+    <div class="seg">${[['90', '3 mois'], ['180', '6 mois'], ['365', '12 mois'], ['730', '2 ans']].map(([v, l]) => `<button type="button" class="${S.statJ === v ? 'on' : ''}" data-act="stat-j" data-j="${v}">${l}</button>`).join('')}</div></div>
+   <div class="kpis">${tile(y.pannes, 'Pannes (curatif)', y.pannes ? 'warn' : '')}${tile(y.preventives, 'Interventions préventives', 'mag')}${tile(y.part_preventif === null ? '—' : y.part_preventif + ' %', 'Part de préventif')}${tile(y.mttr === null ? '—' : num(y.mttr) + ' h', 'Durée moyenne de réparation')}${tile(eur(y.cout), 'Coût des pièces consommées')}</div>
+   <div class="grid2">
+    <div class="card"><h2>Interventions par mois</h2>${monthChart(d.mensuel)}<div class="legend" style="margin:.3rem 0 0"><i class="chip late">Curatif</i><i class="chip next">Préventif</i><i class="chip proj">Amélioration</i></div></div>
+    <div class="card"><h2>Équipements les plus en panne</h2>${table([{ label: 'Équipement', h: (r) => `<b>${esc(r.code)}</b> ${esc(r.nom)}` }, { label: 'Pannes', h: (r) => `<div class="bar"><i style="width:${Math.round((r.pannes / maxP) * 100)}%"></i><span>${r.pannes}</span></div>` }, { label: 'Une panne tous les', h: (r) => `${r.intervalle_j} j` }, { label: 'Réparation moy.', h: (r) => (r.mttr === null ? '—' : num(r.mttr) + ' h') }, { label: 'Pièces', h: (r) => eur(r.cout) }], d.equipements, (r) => `data-act="eq-open" data-id="${r.id}"`)}</div>
+   </div>
+   <div class="card" style="margin-top:1rem"><h2>Comparaison par site</h2>${table([{ label: 'Site', h: (r) => `<b>${esc(r.site)}</b>` }, { label: 'Équipements', k: 'equipements' }, { label: 'En panne', h: (r) => (r.en_panne ? `<span class="badge b-warn">${r.en_panne}</span>` : '0') }, { label: 'Ouvertes', k: 'ouvertes' }, { label: 'En retard', h: (r) => (r.en_retard ? `<span class="badge b-warn">${r.en_retard}</span>` : '0') }, { label: 'Pannes', k: 'pannes' }, { label: 'Préventif', k: 'preventives' }, { label: 'Terminées', k: 'terminees' }, { label: 'Réparation moy.', h: (r) => (r.mttr === null ? '—' : num(r.mttr) + ' h') }, { label: 'Pièces', h: (r) => eur(r.cout) }], d.sites)}</div>
+   <p class="small" style="margin-top:.8rem">Période : ${S.statJ} derniers jours. « Une panne tous les X j » = durée de la période divisée par le nombre de pannes (interventions curatives). Le coût des pièces = quantités consommées sur interventions × prix unitaire renseigné${y.lignes_sans_prix ? ` — <b>${y.lignes_sans_prix} consommation(s) portent sur des articles sans prix</b> (comptées à 0 €)` : ''}.</p>`);
 }
 
 /* ---------- Équipements ---------- */
@@ -434,7 +468,7 @@ function stFields(edit) {
     { k: 'type', label: 'Type', type: 'select', req: true, def: 'piece', options: entries(L.stockType) }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) },
     ...(edit ? [] : [{ k: 'quantite', label: 'Quantité initiale', type: 'number', req: true, def: 0 }, { k: 'zone_id', label: 'Zone de stockage', type: 'select', options: (S.zones || []).map((z) => [z.id, z.nom]), hint: 'Vide = « Non affecté ». Les mouvements et transferts se font ensuite depuis la fiche.' }]),
     { k: 'unite', label: 'Unité', req: true, def: 'u' },
-    { k: 'seuil_alerte', label: "Seuil d'alerte (total)", type: 'number', def: 0, hint: '0 = pas d’alerte' }, { k: 'emplacement', label: 'Précision d’emplacement', hint: 'Facultatif : étagère, bac, tiroir…' },
+    { k: 'seuil_alerte', label: "Seuil d'alerte (total)", type: 'number', def: 0, hint: '0 = pas d’alerte' }, { k: 'prix_unitaire', label: 'Prix unitaire (€ HT)', type: 'number', hint: 'Sert au calcul du coût des pièces dans les statistiques' }, { k: 'emplacement', label: 'Précision d’emplacement', hint: 'Facultatif : étagère, bac, tiroir…' },
     { k: 'fournisseur', label: 'Fournisseur' }, { k: 'notes', label: 'Notes', type: 'textarea', full: true },
   ];
 }
@@ -762,6 +796,7 @@ const A = {
       onSubmit: async (d) => { await api('auth/notif', 'PUT', { actif: !!d.actif }); closeModal(); toast('Préférence enregistrée'); } });
   },
   'mail-test': async () => { const r = await api('notifications/test', 'POST', {}); toast('E-mail de test envoyé à ' + r.destinataire); render(); },
+  'stat-j': (d) => { S.statJ = d.j; render(); },
   'cal-nav': (d) => { const n = new Date(); const c = Number(d.d) === 0 ? { y: n.getFullYear(), m: n.getMonth() } : (() => { const x = new Date(S.cal.y, S.cal.m + Number(d.d), 1); return { y: x.getFullYear(), m: x.getMonth() }; })(); S.cal = c; render(); },
   'cal-day': (d) => calDay(d.date),
   'cal-open': (d) => { if (d.kind === 'iv') ivOpen(d.id); else { closeModal(); plForm(d.id); } },
@@ -856,6 +891,7 @@ document.addEventListener('input', (e) => { const el = e.target; if (el.dataset 
 document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset && el.dataset.filter && el.tagName === 'SELECT') applyFilter(el);
+  if (el.dataset && 'sitesel' in el.dataset) { S.site = el.value || ''; store.set('marcel_site', S.site); render(); return; }
   if (el.dataset && 'sbsel' in el.dataset) { S.sb = el.value || null; store.set('marcel_sb', S.sb); location.hash = '#/dashboard'; await boot(); }
 });
 
