@@ -366,7 +366,7 @@ await call("POST", "/api/interventions", { titre: "Fuite <script>", equipement_i
 const n0 = mails.length;
 r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } })); const cj = await r.json();
 ck("cron avec jeton", r.status === 200 && cj.envoyes >= 1 && cj.erreurs === 0, cj);
-const dm = mails.slice(n0); ck("récapitulatifs envoyés", dm.length === cj.envoyes && dm.every((x) => /^MARCEL · \d+ point/.test(x.body.subject)), dm.map((x) => x.body.subject));
+const dmAll = mails.slice(n0), dm = dmAll.filter((x) => !/Bilan de maintenance/.test(x.body.subject)); ck("récapitulatifs envoyés", dm.length === cj.envoyes && dm.every((x) => /^MARCEL · \d+ point/.test(x.body.subject)), dm.map((x) => x.body.subject));
 ck("aucun envoi aux comptes sans e-mail (apprentis)", dm.every((x) => x.body.to[0].email.includes("@")));
 ck("contenu échappé", dm.every((x) => !x.body.htmlContent.includes("<script>") && !x.body.htmlContent.includes("<b>test</b>")) && dm.some((x) => x.body.htmlContent.includes("Fuite &lt;script&gt;")));
 const adminMail = dm.find((x) => x.body.to[0].email === "admin@test.fr"); ck("admin reçoit les demandes à traiter", adminMail && adminMail.body.htmlContent.includes("Demandes à traiter"));
@@ -404,6 +404,53 @@ const tA = r.j.equipements.find((x) => x.id === eqSA); ck("top équipements (pan
 r = await call("GET", `/api/statistiques?site=${sBeau.id}`, null, adm); ck("statistiques filtrées par site", r.j.sites.length === 1 && r.j.equipements.every((x) => x.id === eqSA), r.j.sites.map((x) => x.site));
 r = await call("GET", "/api/statistiques", null, ap2); ck("statistiques lisibles seulement dans le périmètre", r.s === 200 || r.s === 403);
 r = await call("GET", "/api/statistiques", null, tec.c); ck("technicien voit les statistiques de son périmètre", r.s === 200 && r.j.sites.every((x) => x.site !== "Beauvais" || x.equipements === 0), r.j.sites);
+
+// --- v11 : taux horaire, coûts complets, budgets, exports, check-lists, modèles
+r = await call("GET", "/api/parametres", null, adm); ck("taux horaire par défaut", r.s === 200 && r.j.taux_horaire_defaut === 45, r.j);
+r = await call("PUT", "/api/parametres", { taux_horaire_defaut: 45 }, tec.c); ck("technicien ne règle pas le taux", r.s === 403, r.j);
+r = await call("GET", "/api/couts", null, tec.c); ck("technicien sans accès aux coûts", r.s === 403, r.j);
+r = await call("PUT", "/api/parametres", { taux_horaire_defaut: "abc" }, adm); ck("taux invalide refusé", r.s === 400, r.j);
+const cBefore = (await call("GET", "/api/couts", null, adm)).j; ck("coûts : main-d'œuvre 2 × 3 h × 45 €", cBefore.par_site.find((x) => x.label === "Beauvais").mo >= 270 && cBefore.peut_regler === true, cBefore.par_site);
+r = await call("PUT", "/api/parametres", { taux_horaire_defaut: 50 }, adm); ck("admin règle le taux", r.s === 200 && r.j.taux_horaire_defaut === 50, r.j);
+r = await call("POST", "/api/interventions", { titre: "=HYPERLINK(\"x\")", equipement_id: eqSA, type: "curatif", duree_heures: 2, cout_externe: 100, prestataire: "Sté Test" }, adm); const ivC = r.j.id; ck("intervention avec sous-traitance", r.s === 201, r.j);
+r = await call("PUT", "/api/interventions/" + ivC, { statut: "terminee", checklist: [{ t: "Consigner", ok: true }, "Tester"] }, adm); ck("clôture + check-list", r.s === 200 && Array.isArray(r.j.checklist) && r.j.checklist.length === 2 && r.j.checklist[0].ok === true && r.j.checklist[1].ok === false, r.j);
+ck("taux figé à la clôture", Number(r.j.taux_horaire) === 50, r.j.taux_horaire);
+const cAfter = (await call("GET", "/api/couts", null, adm)).j;
+const bB = (j) => j.par_site.find((x) => x.label === "Beauvais");
+ck("anciennes interventions gardent le taux 45 €, la nouvelle 50 € (+100 € externe)", Math.abs((bB(cAfter).total - bB(cBefore).total) - 200) < 0.01 && Math.abs((bB(cAfter).ext - bB(cBefore).ext) - 100) < 0.01, [bB(cBefore), bB(cAfter)]);
+ck("ventilation par espace, catégorie, domaine, type, mois", cAfter.par_espace.some((x) => x.label.includes("Atelier stats")) && cAfter.par_domaine.length >= 1 && cAfter.par_type.some((x) => x.label === "Curatif") && cAfter.mensuel.length === 12 && cAfter.par_categorie.length >= 1, cAfter.par_espace);
+r = await call("POST", "/api/sections", { nom: "Section coûts" }, adm); const secC = r.j.id; ck("section créée", r.s === 201, r.j);
+r = await call("PUT", "/api/sections/" + secC, { taux_horaire: 80 }, adm); ck("taux par section", r.s === 200, r.j);
+r = await call("GET", "/api/sections", null, adm); ck("taux de section lu", r.j.find((x) => x.id === secC).taux_horaire === 80, r.j);
+r = await call("PUT", "/api/sections/" + secC, { taux_horaire: 5000 }, adm); ck("taux de section hors bornes refusé", r.s === 400, r.j);
+r = await call("POST", "/api/equipements", { nom: "Équipement section", domaine: "pedagogique", lieu_id: espS, section_id: secC, prix_achat: 1000, date_achat: "2024-01-15", fournisseur: "Fourn. X", fin_garantie: "2099-01-01", contrat_maintenance: "Contrat 12345" }, adm); const eqSec = r.j.id;
+ck("fiche d'achat et garantie", r.s === 201 && Number(r.j.prix_achat) === 1000 && r.j.sous_garantie === true && r.j.section === "Section coûts", r.j);
+r = await call("POST", "/api/interventions", { titre: "Réparation section", equipement_id: eqSec, type: "curatif", duree_heures: 1, statut: "terminee" }, adm);
+const cSec = (await call("GET", "/api/couts", null, adm)).j; const ls = cSec.par_section.find((x) => x.label === "Section coûts"); ck("coût par section au taux de la section (80 €/h)", ls && Math.abs(ls.mo - 80) < 0.01, cSec.par_section);
+const eqRow = cSec.equipements.find((x) => x.id === eqSec); ck("coût cumulé contre prix d'achat", eqRow && eqRow.ratio === 8 && eqRow.pannes === 1 && eqRow.dispo !== null, eqRow);
+r = await call("PUT", "/api/budgets", { annee: new Date().getFullYear(), site_id: sBeau.id, montant: 1000 }, adm); ck("budget enregistré", r.s === 200, r.j);
+r = await call("PUT", "/api/budgets", { annee: new Date().getFullYear(), site_id: sBeau.id, montant: 2000 }, adm); ck("budget mis à jour (pas de doublon)", r.s === 200, r.j);
+r = await call("PUT", "/api/budgets", { annee: new Date().getFullYear(), montant: 5000 }, tec.c); ck("technicien ne fixe pas de budget", r.s === 403, r.j);
+const cBud = (await call("GET", "/api/couts", null, adm)).j; const bd = cBud.budgets.filter((b) => b.site_id === sBeau.id); ck("budget réalisé / consommé", bd.length === 1 && bd[0].montant === 2000 && bd[0].realise > 0 && bd[0].pct === Math.round((bd[0].realise / 2000) * 100), cBud.budgets);
+r = await call("PUT", "/api/budgets", { annee: new Date().getFullYear(), site_id: sBeau.id, montant: 0 }, adm); r = await call("GET", "/api/budgets?annee=" + new Date().getFullYear(), null, adm); ck("budget supprimé avec un montant nul", r.j.length === 0, r.j);
+let ex = await app.fetch(new Request("https://t.local/api/export/couts", { headers: { cookie: adm } })); let txt = await ex.text();
+ck("export CSV des coûts", ex.status === 200 && (ex.headers.get("content-type") || "").startsWith("text/csv") && txt.includes("Total (€)") && txt.includes("Sté Test"), txt.slice(0, 120));
+ck("CSV protégé contre l'injection de formules", txt.includes("'=HYPERLINK") && !/;=HYPERLINK/.test(txt) && !/^=HYPERLINK/m.test(txt));
+for (const t of ["interventions", "equipements", "stocks"]) { ex = await app.fetch(new Request("https://t.local/api/export/" + t, { headers: { cookie: adm } })); ck("export " + t, ex.status === 200 && (await ex.text()).length > 20); }
+ex = await app.fetch(new Request("https://t.local/api/export/couts", { headers: { cookie: tec.c } })); ck("export des coûts réservé", ex.status === 403);
+ex = await app.fetch(new Request("https://t.local/api/export/inconnu", { headers: { cookie: adm } })); ck("export inconnu", ex.status === 404);
+r = await call("POST", "/api/plans", { titre: "Contrôle APAVE", equipement_id: eqSA, periodicite_jours: 365, prochaine_date: new Date().toISOString().slice(0, 10), reglementaire: true, organisme: "APAVE", checklist: ["Vérifier la terre", "Photographier la plaque"] }, adm); const plR = r.j.id;
+ck("plan réglementaire avec check-list", r.s === 201 && r.j.reglementaire === true && r.j.organisme === "APAVE" && r.j.checklist.length === 2, r.j);
+r = await call("GET", "/api/plans?reglementaire=true", null, adm); ck("filtre des contrôles réglementaires", r.j.length >= 1 && r.j.every((x) => x.reglementaire), r.j.length);
+r = await call("POST", "/api/plans/generer-dus", null, adm); const gi = (await call("GET", "/api/interventions?type=preventif", null, adm)).j.find((x) => x.titre === "Contrôle APAVE");
+ck("la check-list du plan est copiée dans l'intervention", gi && gi.checklist && gi.checklist.length === 2 && gi.checklist.every((x) => x.ok === false), gi);
+r = await call("PUT", "/api/interventions/" + gi.id, { checklist: [{ t: "Vérifier la terre", ok: true }, { t: "Photographier la plaque", ok: false }] }, adm); ck("case cochée enregistrée", r.s === 200 && r.j.checklist[0].ok === true, r.j);
+r = await call("PUT", "/api/interventions/" + gi.id, { checklist: "pas un tableau valide {" }, adm); ck("check-list texte brut tolérée", r.s === 200, r.j);
+r = await call("POST", "/api/modeles", { titre: "Remplacement courroie", description: "Dépose / repose", type: "curatif", priorite: "haute", checklist: ["Consigner", "Remplacer", "Tester"] }, adm); const mdl = r.j.id; ck("modèle d'intervention créé", r.s === 201, r.j);
+r = await call("GET", "/api/modeles", null, adm); ck("modèles listés avec check-list", r.j.some((x) => x.id === mdl && x.checklist.length === 3), r.j);
+r = await call("DELETE", "/api/modeles/" + mdl, null, adm); ck("modèle supprimé", r.s === 200, r.j);
+r = await call("PUT", "/api/parametres", { taux_horaire_defaut: 45 }, adm);
+r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } })); const cjR = await r.json(); ck("cron : bilan mensuel géré sans erreur", cjR.rapport !== undefined, cjR);
 
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);

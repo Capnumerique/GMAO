@@ -194,7 +194,7 @@ const DEFAULTS = {
   eq: { domaine: '', statut: '', site: '', q: '' },
   st: { domaine: '', type: '', alerte: '', q: '' },
   iv: { statut: 'ouvertes', type: '', priorite: '', domaine: '', mine: '', q: '' },
-  pl: { domaine: '', q: '' },
+  pl: { domaine: '', reglementaire: '', q: '' },
 };
 const F = JSON.parse(JSON.stringify(DEFAULTS));
 const KEYS = { equipements: 'eq', stocks: 'st', interventions: 'iv', preventif: 'pl' };
@@ -228,7 +228,7 @@ const pwScreen = () => authScreen('Nouveau mot de passe', 'Pour des raisons de s
 const NAV = [
   ['dashboard', 'Tableau de bord', () => true], ['equipements', 'Équipements', () => true], ['stocks', 'Stocks', () => !can('iv.own') || can('st.w')],
   ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
-  ['statistiques', 'Statistiques', () => can('iv.w') || can('journal')], ['referentiels', 'Sites, zones & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
+  ['statistiques', 'Statistiques', () => can('iv.w') || can('journal')], ['couts', 'Coûts & budgets', () => can('couts')], ['referentiels', 'Sites, zones & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
   ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Projets (bacs à sable)', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
   ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants')], ['journal', 'Journal', () => can('journal')],
 ];
@@ -264,6 +264,7 @@ const ICONS = {
   utilisateurs: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M17 5a3.5 3.5 0 0 1 0 7M22 20c0-3-2-5-5-5.5"/>',
   sections: '<path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/>',
   statistiques: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  couts: '<path d="M17 6.5A6 6 0 1 0 17 17.5M5 10h9M5 14h8"/>',
   journal: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   alerte: '<path d="M12 3l10 18H2zM12 10v5M12 18h.01"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
@@ -272,7 +273,7 @@ const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || I
 
 /* ---------- Routeur ---------- */
 let current = 'dashboard';
-const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, statistiques: vStats, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
+const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, statistiques: vStats, couts: vCouts, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
 async function render() {
   document.querySelectorAll('nav.side a').forEach((a) => a.classList.toggle('on', a.dataset.nav === current));
   const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
@@ -404,31 +405,48 @@ function eqFields() {
     { k: 'criticite', label: 'Criticité', type: 'select', req: true, def: 'normale', options: entries(L.criticite) },
     { k: 'marque', label: 'Marque' }, { k: 'modele', label: 'Modèle' }, { k: 'numero_serie', label: 'N° de série' },
     { k: 'date_mise_service', label: 'Mise en service', type: 'date' }, { k: 'responsable_id', label: 'Responsable', type: 'select', options: userOpts() },
+    { k: 'section_id', label: 'Section (budget, taux horaire)', type: 'select', options: (S.secOpts || []) },
+    { k: 'date_achat', label: 'Date d’achat', type: 'date' }, { k: 'prix_achat', label: 'Prix d’achat (€ HT)', type: 'number' }, { k: 'fournisseur', label: 'Fournisseur' },
+    { k: 'fin_garantie', label: 'Fin de garantie', type: 'date' }, { k: 'contrat_maintenance', label: 'Contrat de maintenance', hint: 'Prestataire, n° de contrat, échéance…' },
     { k: 'notes', label: 'Notes', type: 'textarea', full: true },
   ];
 }
 const fmtSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' Mo' : Math.max(1, Math.round(n / 1024)) + ' Ko');
+/** Réduit les photos (téléphone) à 1600 px en JPEG avant envoi, pour rester sous la limite de 3 Mo. */
+async function prepImage(f) {
+  if (!/^image\/(jpeg|png|webp)$/.test(f.type) || f.size < 400 * 1024) return f;
+  try {
+    const bmp = await createImageBitmap(f); const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    const blob = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.82)); if (!blob || blob.size >= f.size) return f;
+    return new File([blob], f.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch { return f; }
+}
 async function docsBlock(ent, id, canAdd) {
   const rows = await api(`documents?entite=${ent}&id=${id}`).catch(() => []);
   return `<h3 style="margin-top:1rem">Documents</h3>${rows.length ? `<ul class="rolehelp" style="list-style:none;padding:0">${rows.map((d) => `<li><button class="btn sec sm" data-act="doc-dl" data-id="${d.id}" data-nom="${esc(d.nom)}">📎 ${esc(d.nom)}</button> <span class="small">${fmtSize(d.taille)} · ${esc(d.auteur || '')} · ${fmtDate(d.created_at)}</span>${canAdd && (can('del') || d.auteur_id === S.user.id) ? ` <button class="btn dng sm" data-act="doc-del" data-id="${d.id}" data-ent="${ent}" data-eid="${id}">Suppr.</button>` : ''}</li>`).join('')}</ul>` : '<p class="small">Aucun document.</p>'}
-   ${canAdd ? `<div class="filters"><input type="file" id="docf" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.dwg,.dxf,.stp,.step" aria-label="Fichier"><button class="btn sec sm" data-act="doc-up" data-ent="${ent}" data-id="${id}">Ajouter</button></div><span class="small">PDF, images, Office, texte, plans DWG/DXF/STEP · 3 Mo maximum · 20 documents par fiche.</span>` : ''}`;
+   ${canAdd ? `<div class="filters"><input type="file" id="docf" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.dwg,.dxf,.stp,.step" aria-label="Fichier"><button class="btn sec sm" data-act="doc-up" data-ent="${ent}" data-id="${id}">Ajouter</button></div>
+   <div class="filters"><label class="btn sec sm" style="cursor:pointer">📷 Prendre / choisir une photo<input type="file" id="docp" accept="image/*" capture="environment" hidden></label><span class="small" id="docpn"></span></div><span class="small">PDF, images, Office, texte, plans DWG/DXF/STEP · 3 Mo maximum · 20 documents par fiche.</span>` : ''}`;
 }
 async function eqOpen(id) {
   const d = await api(`equipements/${id}/fiche`); const e = d.equipement;
+  const ouv = d.interventions.filter((r) => ['demandee', 'planifiee', 'en_cours'].includes(r.statut)).slice(0, 3);
   openModal(`${head(`${esc(e.code)} · ${esc(e.nom)}`)}
-   <div>${badge('domaine', e.domaine)} ${badge('statutEq', e.statut)} ${badge('criticite', e.criticite)}</div>
+   ${can('iv.c') || can('iv.w') ? `<div class="qbar">${can('iv.c') || can('iv.w') ? `<button class="btn big" data-act="iv-new" data-eq="${e.id}">⚠ Signaler un problème</button>` : ''}${ouv.map((r) => `<button class="btn big sec" data-act="iv-open" data-id="${r.id}">#${r.id} · ${esc(r.titre)} <small>(${esc(L.statutIn[r.statut])})</small></button>`).join('')}</div>` : ''}
+   <div>${badge('domaine', e.domaine)} ${badge('statutEq', e.statut)} ${badge('criticite', e.criticite)} ${e.sous_garantie ? '<span class="badge b-ok">Sous garantie</span>' : ''}</div>
    <dl class="dl"><dt>Catégorie</dt><dd>${esc(e.categorie || '—')}</dd><dt>Lieu</dt><dd>${esc(e.lieu || '—')}</dd><dt>Marque / modèle</dt><dd>${esc([e.marque, e.modele].filter(Boolean).join(' ') || '—')}</dd>
-   <dt>N° de série</dt><dd>${esc(e.numero_serie || '—')}</dd><dt>Mise en service</dt><dd>${fmtDate(e.date_mise_service)}</dd><dt>Responsable</dt><dd>${esc(e.responsable || '—')}</dd><dt>Notes</dt><dd>${esc(e.notes || '—')}</dd></dl>
+   <dt>N° de série</dt><dd>${esc(e.numero_serie || '—')}</dd><dt>Mise en service</dt><dd>${fmtDate(e.date_mise_service)}</dd><dt>Responsable</dt><dd>${esc(e.responsable || '—')}</dd><dt>Section</dt><dd>${esc(e.section || '—')}</dd>
+   <dt>Achat</dt><dd>${e.prix_achat ? eur(e.prix_achat) + ' HT' : '—'}${e.date_achat ? ' · ' + fmtDate(e.date_achat) : ''}${e.fournisseur ? ' · ' + esc(e.fournisseur) : ''}</dd><dt>Garantie</dt><dd>${e.fin_garantie ? 'jusqu’au ' + fmtDate(e.fin_garantie) : '—'}</dd><dt>Contrat de maintenance</dt><dd>${esc(e.contrat_maintenance || '—')}</dd><dt>Notes</dt><dd>${esc(e.notes || '—')}</dd></dl>
    <div class="qrbox" title="QR code de l'équipement">${qrSvg(e.code)}<span class="small">${esc(e.code)}</span></div>
-   <div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${can('iv.c') || can('iv.w') ? `<button class="btn" data-act="iv-new" data-eq="${e.id}">Déclarer une intervention</button>` : ''}
-   ${can('eq.w') ? `<button class="btn sec" data-act="eq-edit" data-id="${e.id}">Modifier</button>` : ''}${can('pl.w') ? `<button class="btn sec" data-act="pl-new" data-eq="${e.id}">+ Plan préventif</button>` : ''}
+   <div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${can('eq.w') ? `<button class="btn sec" data-act="eq-edit" data-id="${e.id}">Modifier</button>` : ''}${can('pl.w') ? `<button class="btn sec" data-act="pl-new" data-eq="${e.id}">+ Plan préventif</button>` : ''}
    ${can('del') ? `<button class="btn dng" data-act="eq-del" data-id="${e.id}">Supprimer</button>` : ''}</div>
-   <h3>Plans préventifs</h3>${table([{ label: 'Plan', k: 'titre' }, { label: 'Périodicité', h: (r) => `${r.periodicite_jours} j` }, { label: 'Prochaine', h: (r) => fmtDate(r.prochaine_date) }, { label: 'Actif', h: (r) => (r.actif ? 'Oui' : 'Non') }], d.plans)}
+   <h3>Plans préventifs</h3>${table([{ label: 'Plan', h: (r) => `${esc(r.titre)}${r.reglementaire ? ' <span class="badge b-warn">Réglementaire</span>' : ''}` }, { label: 'Périodicité', h: (r) => `${r.periodicite_jours} j` }, { label: 'Prochaine', h: (r) => fmtDate(r.prochaine_date) }, { label: 'Actif', h: (r) => (r.actif ? 'Oui' : 'Non') }], d.plans)}
    <h3 style="margin-top:1rem">Historique des interventions</h3>${table([{ label: '#', k: 'id' }, { label: 'Date', h: (r) => fmtDate(r.date_demande) }, { label: 'Titre', k: 'titre' }, { label: 'Type', h: (r) => esc(L.type[r.type]) }, { label: 'Statut', h: (r) => badge('statutIn', r.statut) }], d.interventions, (r) => `data-act="iv-open" data-id="${r.id}"`)}
    ${await docsBlock('equipement', e.id, can('eq.w') && !isAppPrenti())}`, true);
 }
 async function eqForm(id) {
   const cur = id ? await api('equipements/' + id) : {};
+  S.secOpts = (await api('sections').catch(() => [])).map((x) => [x.id, x.nom]);
   const lieu = S.lieux.find((l) => l.id === cur.lieu_id);
   const values = { ...cur, site_id: lieu ? (lieu.parent_id || lieu.id) : '', lieu_id: lieu && lieu.parent_id ? lieu.id : '' };
   formModal({ title: id ? 'Modifier l’équipement' : 'Nouvel équipement', fields: eqFields(), values,
@@ -524,12 +542,33 @@ async function ivForm(id, eqId) {
   const base = [{ k: 'titre', label: 'Titre', req: true, full: true }, { k: 'equipement_id', label: 'Équipement concerné', type: 'select', options: eqs, full: true },
     { k: 'priorite', label: 'Priorité', type: 'select', req: true, def: 'normale', options: entries(L.priorite) }];
   const pil = can('iv.w') ? [{ k: 'type', label: 'Type', type: 'select', req: true, def: 'curatif', options: entries(L.type) }, { k: 'statut', label: 'Statut', type: 'select', req: true, def: 'planifiee', options: entries(L.statutIn) },
-    { k: 'assigne_id', label: 'Assigné à', type: 'select', options: userOpts() }, { k: 'date_prevue', label: 'Date prévue', type: 'date' }, { k: 'duree_heures', label: 'Durée (heures)', type: 'number' }] : [];
+    { k: 'assigne_id', label: 'Assigné à', type: 'select', options: userOpts() }, { k: 'date_prevue', label: 'Date prévue', type: 'date' }, { k: 'duree_heures', label: 'Durée (heures)', type: 'number' },
+    { k: 'heures_apprenants', label: 'Dont heures apprenants', type: 'number', hint: 'Temps passé par des apprentis sur cette intervention' }] : [];
+  const mods = can('iv.w') && !id ? await api('modeles').catch(() => []) : [];
+  S.mods = mods;
+  const modField = mods.length ? [{ k: '_modele', label: 'Partir d’un modèle', type: 'select', options: mods.map((m) => [m.id, m.titre]), full: true }] : [];
+  if (cur.checklist) cur.checklist = cur.checklist.map((x) => x.t).join('\n');
   formModal({ title: id ? `Modifier l’intervention #${id}` : can('iv.w') ? 'Nouvelle intervention' : 'Nouvelle demande d’intervention',
-    fields: [...base, ...pil, { k: 'description', label: 'Description', type: 'textarea', full: true }], values: cur,
-    onSubmit: async (d) => { if (id) await api('interventions/' + id, 'PUT', d); else await api('interventions', 'POST', d); closeModal(); toast(id ? 'Enregistré' : 'Demande enregistrée'); render(); } });
+    fields: [...modField, ...base, ...pil, { k: 'description', label: 'Description', type: 'textarea', full: true }, ...(can('iv.w') ? [{ k: 'checklist', label: 'Check-list (une étape par ligne)', type: 'textarea', full: true }] : [])], values: cur,
+    onSubmit: async (d) => {
+      delete d._modele;
+      if (can('iv.w')) { const old = (id && ivCkOld[id]) || []; d.checklist = String(d.checklist || '').split('\n').map((t) => t.trim()).filter(Boolean).map((t) => ({ t, ok: !!(old.find((o) => o.t === t) || {}).ok })); }
+      if (id) await api('interventions/' + id, 'PUT', d); else await api('interventions', 'POST', d); closeModal(); toast(id ? 'Enregistré' : 'Demande enregistrée'); render(); } });
+  if (id && cur) ivCkOld[id] = (await api('interventions/' + id).catch(() => ({}))).checklist || [];
+  const ms = $('#f_modele') || $('#f__modele');
+  if (ms) ms.addEventListener('change', () => { const m = S.mods.find((x) => String(x.id) === ms.value); if (!m) return; const set = (k, v) => { const el = $('#f_' + k); if (el && v !== null && v !== undefined) el.value = v; };
+    set('titre', m.titre); set('description', m.description || ''); set('type', m.type); set('priorite', m.priorite); set('checklist', (m.checklist || []).map((x) => x.t).join('\n')); });
 }
+const ivCkOld = {};
 const NEXT = { demandee: [['planifiee', 'Planifier'], ['en_cours', 'Démarrer'], ['annulee', 'Annuler']], planifiee: [['en_cours', 'Démarrer'], ['terminee', 'Terminer'], ['annulee', 'Annuler']], en_cours: [['terminee', 'Terminer'], ['annulee', 'Annuler']], terminee: [['en_cours', 'Rouvrir']], annulee: [['demandee', 'Rouvrir']] };
+const chronoKey = (id) => 'marcel_chrono_' + id;
+let chronoTick = null;
+function ivTemps(i) {
+  const t0 = Number(store.get(chronoKey(i.id)) || 0);
+  return `<h3>Temps passé et coûts</h3><div class="timebox"><div class="chrono">${t0 ? `<span class="rec">●</span> Chrono en cours : <b id="chrono-t">${fmtElapsed(Date.now() - t0)}</b> <button class="btn sm" data-act="iv-chrono-stop" data-id="${i.id}">■ Arrêter et ajouter</button> <button class="btn sec sm" data-act="iv-chrono-cancel" data-id="${i.id}">Annuler</button>` : `<button class="btn sec sm" data-act="iv-chrono-start" data-id="${i.id}">▶ Démarrer le chrono</button>`}</div>
+   <div class="filters"><label class="small">Heures passées <input id="tx-h" type="number" step="0.05" min="0" value="${i.duree_heures ?? ''}" style="width:90px"></label><label class="small">Sous-traitance (€ HT) <input id="tx-e" type="number" step="0.01" min="0" value="${i.cout_externe ?? ''}" style="width:110px"></label><label class="small">Prestataire <input id="tx-p" value="${esc(i.prestataire || '')}" style="width:170px"></label><button class="btn sm" data-act="iv-temps" data-id="${i.id}">Enregistrer</button></div></div>`;
+}
+const fmtElapsed = (ms) => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`; };
 async function ivOpen(id) {
   const d = await api(`interventions/${id}/detail`); const i = d.intervention;
   const wr = can('iv.w'); const own = can('iv.own') && i.assigne_id === S.user.id;
@@ -540,11 +579,14 @@ async function ivOpen(id) {
    <dt>Assigné à</dt><dd>${esc(i.assigne || '—')}</dd><dt>Date prévue</dt><dd>${fmtDate(i.date_prevue)}</dd><dt>Clôture</dt><dd>${i.date_cloture ? fmtDT(i.date_cloture) : '—'}${i.duree_heures ? ` · ${num(i.duree_heures)} h` : ''}</dd>
    <dt>Description</dt><dd>${esc(i.description || '—')}</dd>${i.commentaire_cloture ? `<dt>Compte rendu</dt><dd>${esc(i.commentaire_cloture)}</dd>` : ''}</dl>
    ${wr || own ? `<div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${NEXT[i.statut].map(([s, l]) => `<button class="btn ${s === 'annulee' ? 'dng' : ''}" data-act="iv-status" data-id="${i.id}" data-s="${s}">${l}</button>`).join('')}${wr ? `<button class="btn sec" data-act="iv-edit" data-id="${i.id}">Modifier</button>` : ''}${can('del') ? `<button class="btn dng" data-act="iv-del" data-id="${i.id}">Supprimer</button>` : ''}</div>` : ''}
+   ${Array.isArray(i.checklist) && i.checklist.length ? `<h3>Check-list <span class="small" id="ckp">${i.checklist.filter((x) => x.ok).length}/${i.checklist.length}</span></h3><ul class="cklist">${i.checklist.map((x, k) => `<li><label><input type="checkbox" data-ivck="${i.id}" data-k="${k}" ${x.ok ? 'checked' : ''} ${wr || own ? '' : 'disabled'}> <span>${esc(x.t)}</span></label></li>`).join('')}</ul>` : ''}
+   ${wr || own ? ivTemps(i) : (i.duree_heures || i.cout_externe ? `<p class="small">Temps passé : ${num(i.duree_heures || 0)} h${i.cout_externe ? ' · sous-traitance ' + eur(i.cout_externe) : ''}</p>` : '')}
    <h3>Pièces et matières consommées</h3>${table([{ label: 'Référence', k: 'reference' }, { label: 'Désignation', k: 'designation' }, { label: 'Quantité', h: (r) => `${num(-r.delta)} ${esc(r.unite)}` }], d.pieces)}
    ${wr ? `<div class="filters" style="margin-top:.5rem"><select id="ps" aria-label="Article">${stocks.map((s) => `<option value="${s.id}">${esc(s.designation)} (${num(s.quantite)} ${esc(s.unite)})</option>`).join('')}</select><input id="pq" type="number" min="0" step="any" placeholder="Quantité" aria-label="Quantité" style="width:110px"><select id="pz" aria-label="Zone"><option value="">Zone : automatique</option>${(S.zones || []).map((z) => `<option value="${z.id}">${esc(z.nom)}</option>`).join('')}</select><button class="btn sm" data-act="iv-piece" data-id="${i.id}">Consommer</button></div>` : ''}
    <h3 style="margin-top:1rem">Suivi</h3>${d.commentaires.map((c) => `<div class="comment"><div class="small">${esc(c.auteur || '—')} · ${fmtDT(c.created_at)}</div>${esc(c.texte)}</div>`).join('') || '<p class="small">Aucun commentaire.</p>'}
    ${wr || own || (can('iv.c') && i.demandeur_id === S.user.id) ? `<div class="filters" style="margin-top:.5rem"><input id="cm" placeholder="Ajouter un commentaire…" style="flex:1" aria-label="Commentaire"><button class="btn sm" data-act="iv-comment" data-id="${i.id}">Envoyer</button></div>` : ''}
    ${await docsBlock('intervention', i.id, (wr || own || (can('iv.c') && i.demandeur_id === S.user.id)) && !isAppPrenti())}`, true);
+  clearInterval(chronoTick); const ct = $('#chrono-t'); if (ct) { const t0 = Number(store.get(chronoKey(i.id)) || 0); chronoTick = setInterval(() => { const el = $('#chrono-t'); if (!el) return clearInterval(chronoTick); el.textContent = fmtElapsed(Date.now() - t0); }, 15000); }
 }
 
 /* ---------- Préventif ---------- */
@@ -554,12 +596,12 @@ const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 
 async function vPreventif() {
   const { vue, ...fq } = F.pl; const cal = vue === 'cal';
   const rows = await api('plans?' + qs(fq));
-  const cols = [{ label: 'Plan', h: (r) => `<b>${esc(r.titre)}</b><div class="small">${esc(r.description || '')}</div>` }, { label: 'Équipement', h: (r) => `${esc(r.equipement_code)} · ${esc(r.equipement_nom)}` },
+  const cols = [{ label: 'Plan', h: (r) => `<b>${esc(r.titre)}</b>${r.reglementaire ? ` <span class="badge b-warn">Réglementaire${r.organisme ? ' · ' + esc(r.organisme) : ''}</span>` : ''}${Array.isArray(r.checklist) && r.checklist.length ? ` <span class="small">☑ ${r.checklist.length} étapes</span>` : ''}<div class="small">${esc(r.description || '')}</div>` }, { label: 'Équipement', h: (r) => `${esc(r.equipement_code)} · ${esc(r.equipement_nom)}` },
     { label: 'Périodicité', h: (r) => `${r.periodicite_jours} j` }, { label: 'Prochaine échéance', h: (r) => (r.du ? `<span class="badge b-warn">${fmtDate(r.prochaine_date)}</span>` : fmtDate(r.prochaine_date)) },
     { label: 'Assigné à', k: 'assigne' }, { label: 'Actif', h: (r) => (r.actif ? 'Oui' : 'Non') },
     ...(can('pl.w') ? [{ label: '', h: (r) => `<button class="btn sm" data-act="pl-gen" data-id="${r.id}" ${r.actif ? '' : 'disabled'}>Générer</button> <button class="btn sec sm" data-act="pl-edit" data-id="${r.id}">Modifier</button>${can('pl.w') ? ` <button class="btn dng sm" data-act="pl-del" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
   const head = `<div class="pagehead"><h1>Maintenance préventive</h1>${can('pl.w') ? '<button class="btn sec" data-act="pl-gen-all">Générer les échéances dues</button><button class="btn" data-act="pl-new">+ Nouveau plan</button>' : ''}</div>
-   <div class="filters">${seg('pl', 'vue', [['', 'Liste'], ['cal', 'Calendrier']])}${seg('pl', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${search('pl')}</div>`;
+   <div class="filters">${seg('pl', 'vue', [['', 'Liste'], ['cal', 'Calendrier']])}${seg('pl', 'domaine', [['', 'Tous'], ['pedagogique', 'Pédagogique'], ['batiment', 'Bâtiment']])}${seg('pl', 'reglementaire', [['', 'Tous les plans'], ['true', 'Contrôles réglementaires']])}${search('pl')}</div>`;
   if (!cal) { view(head + table(cols, rows)); return; }
   const ivs = (await api('interventions?ouvertes=1').catch(() => [])).filter((i) => i.type === 'preventif' && i.date_prevue && (!F.pl.domaine || i.domaine === F.pl.domaine));
   const now = new Date(); if (!S.cal) S.cal = { y: now.getFullYear(), m: now.getMonth() };
@@ -592,12 +634,66 @@ function calDay(date) {
 }
 async function plForm(id, eqId, date) {
   const [eqs, cur] = await Promise.all([eqOpts(), id ? api('plans/' + id) : Promise.resolve({ equipement_id: eqId || '', actif: true, prochaine_date: date || '' })]);
+  if (Array.isArray(cur.checklist)) cur.checklist = cur.checklist.map((x) => x.t).join('\n');
   formModal({ title: id ? 'Modifier le plan' : 'Nouveau plan préventif', values: cur, fields: [
     { k: 'titre', label: 'Intitulé', req: true, full: true }, { k: 'equipement_id', label: 'Équipement', type: 'select', req: true, options: eqs, full: true },
     { k: 'periodicite_jours', label: 'Périodicité (jours)', type: 'number', req: true }, { k: 'prochaine_date', label: 'Prochaine échéance', type: 'date', req: true },
     { k: 'assigne_id', label: 'Assigné à', type: 'select', options: userOpts() }, { k: 'actif', label: 'Plan actif', type: 'checkbox' },
-    { k: 'description', label: 'Gamme / consignes', type: 'textarea', full: true }],
-  onSubmit: async (d) => { if (id) await api('plans/' + id, 'PUT', d); else await api('plans', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+    { k: 'reglementaire', label: 'Contrôle réglementaire (vérification périodique obligatoire)', type: 'checkbox', full: true }, { k: 'organisme', label: 'Organisme de contrôle', hint: 'APAVE, Socotec, Bureau Veritas, interne…' },
+    { k: 'description', label: 'Gamme / consignes', type: 'textarea', full: true }, { k: 'checklist', label: 'Check-list (une étape par ligne)', type: 'textarea', full: true, hint: 'Copiée dans chaque intervention générée ; le technicien coche au fur et à mesure' }],
+  onSubmit: async (d) => { d.checklist = String(d.checklist || '').split('\n').map((t) => t.trim()).filter(Boolean); if (id) await api('plans/' + id, 'PUT', d); else await api('plans', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+}
+
+/* ---------- Coûts & budgets ---------- */
+const COUT_DIMS = [['par_site', 'Site'], ['par_espace', 'Espace'], ['par_section', 'Section'], ['par_categorie', 'Thématique (catégorie)'], ['par_domaine', 'Domaine'], ['par_type', 'Type d’intervention']];
+function costChart(rows) {
+  const W = 760, H = 230, pl = 52, pb = 26, pt = 10, bw = (W - pl) / rows.length;
+  const max = Math.max(100, ...rows.map((r) => r.total)); const sy = (H - pb - pt) / max;
+  const ticks = [0, 0.5, 1].map((f) => Math.round(max * f));
+  const cols = { pieces: '#0EA3DD', mo: '#015B7D', ext: '#F2A900' };
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Coûts par mois">${ticks.map((t) => `<line x1="${pl}" x2="${W}" y1="${H - pb - t * sy}" y2="${H - pb - t * sy}" stroke="#e1e8ed"/><text x="${pl - 6}" y="${H - pb - t * sy + 4}" text-anchor="end" font-size="11" fill="#4A4A49">${eur(t)}</text>`).join('')}
+   ${rows.map((r, i) => { let y = H - pb; const x = pl + i * bw + bw * 0.18, w = bw * 0.64; const seg = (v, c, n) => { if (!v) return ''; y -= v * sy; return `<rect x="${x}" y="${y}" width="${w}" height="${v * sy}" fill="${c}" rx="2"><title>${MOIS[i]} · ${n} : ${eur(v)}</title></rect>`; };
+     return `${seg(r.pieces, cols.pieces, 'Pièces')}${seg(r.mo, cols.mo, 'Main-d’œuvre')}${seg(r.ext, cols.ext, 'Sous-traitance')}<text x="${x + w / 2}" y="${H - 8}" text-anchor="middle" font-size="11" fill="#4A4A49">${MOIS[i].slice(0, 3)}.</text>`; }).join('')}</svg>`;
+}
+async function vCouts() {
+  if (!S.coutDim) S.coutDim = 'par_site';
+  const d = await api('couts' + (S.coutAn ? '?annee=' + S.coutAn : ''));
+  S.coutAn = String(d.annee); S.coutData = d;
+  const t = d.total, adm = d.peut_regler; const dim = d[S.coutDim] || [];
+  const max = Math.max(1, ...dim.map((x) => x.total));
+  const kpi = (v, l, cls = '') => `<div class="kpi ${cls}"><b>${v}</b><span>${esc(l)}</span></div>`;
+  const costBar = (v) => `<div class="bar"><i style="width:${Math.round((v / max) * 100)}%"></i><span>${eur(v)}</span></div>`;
+  const pctBar = (b) => `<div class="pb ${b.pct >= 100 ? 'over' : b.pct >= 80 ? 'warn' : ''}"><i style="width:${Math.min(100, b.pct)}%"></i></div>`;
+  view(`<div class="pagehead"><h1>Coûts & budgets</h1><select data-an aria-label="Année" id="cout-an">${d.annees.map((a) => `<option ${String(a) === S.coutAn ? 'selected' : ''}>${a}</option>`).join('')}</select>
+    <button class="btn sec" data-act="export" data-t="couts" data-an="${d.annee}">⬇ Exporter les coûts (Excel/CSV)</button><button class="btn sec" data-act="export" data-t="interventions">⬇ Interventions</button>${can('eq.w') ? '<button class="btn sec" data-act="export" data-t="equipements">⬇ Équipements</button>' : ''}${can('st.w') ? '<button class="btn sec" data-act="export" data-t="stocks">⬇ Stocks</button>' : ''}</div>
+   <div class="kpis">${kpi(eur(t.total), `Coût total ${d.annee}`, 'mag')}${kpi(eur(t.pieces), 'Pièces et matières')}${kpi(eur(t.mo), `Main-d’œuvre (${num(t.heures)} h)`)}${kpi(eur(t.ext), 'Sous-traitance')}${kpi(num(t.heures_apprenants) + ' h', 'Heures apprenants')}${kpi(t.interventions, 'Interventions valorisées')}</div>
+   <div class="grid2">
+    <div class="card"><h2>Coûts par mois</h2>${costChart(d.mensuel)}<div class="legend" style="margin:.3rem 0 0"><i class="chip next">Pièces</i><i class="chip" style="background:#e1eef3;border-color:#015B7D">Main-d’œuvre</i><i class="chip now">Sous-traitance</i></div></div>
+    <div class="card"><h2>Répartition</h2><div class="seg wrap">${COUT_DIMS.map(([k, l]) => `<button type="button" class="${S.coutDim === k ? 'on' : ''}" data-act="cout-dim" data-dim="${k}">${esc(l)}</button>`).join('')}</div>
+     ${table([{ label: COUT_DIMS.find((x) => x[0] === S.coutDim)[1], h: (r) => esc(r.label) }, { label: 'Total', h: (r) => costBar(r.total) }, { label: 'Pièces', h: (r) => eur(r.pieces) }, { label: 'Main-d’œuvre', h: (r) => eur(r.mo) }, { label: 'Sous-trait.', h: (r) => eur(r.ext) }, { label: 'Heures', h: (r) => num(r.heures) }], dim)}</div>
+   </div>
+   <div class="grid2">
+    <div class="card"><h2>Budgets ${d.annee} ${adm ? '<button class="btn sm" style="float:right" data-act="bud-new">+ Budget</button>' : ''}</h2>
+     ${d.perimetre !== 'tous' ? '<p class="small">Les budgets sont consultables par l’administration.</p>' : table([{ label: 'Périmètre', h: (b) => `<b>${esc(b.site || 'Tous les sites')}</b>${b.section ? ' › ' + esc(b.section) : ''}` }, { label: 'Budget', h: (b) => eur(b.montant) }, { label: 'Réalisé', h: (b) => eur(b.realise) },
+       { label: 'Consommé', h: (b) => `${pctBar(b)}<span class="small">${b.pct} %${b.pct >= 100 ? ' — dépassé' : b.pct >= 80 ? ' — à surveiller' : ''}</span>` }], d.budgets, adm ? (b) => `data-act="bud-edit" data-site="${b.site_id || ''}" data-sec="${b.section_id || ''}" data-m="${b.montant}"` : undefined)}
+     ${adm && !d.budgets.length ? '<p class="small">Aucun budget défini pour cette année : cliquez sur « + Budget » (par site, par section, ou global).</p>' : ''}</div>
+    ${adm ? `<div class="card"><h2>Taux horaire</h2><p class="small">Valorise les heures saisies sur les interventions. Le taux est <b>figé à la clôture</b> de chaque intervention : modifier le taux n’affecte pas l’historique.</p>
+     <div class="filters"><label>Taux par défaut (€/h) <input id="taux-def" type="number" min="0" step="0.5" value="${d.taux_defaut}" style="width:110px"></label><button class="btn sm" data-act="taux-save">Enregistrer</button></div>
+     <p class="small" style="margin-top:.6rem">Taux spécifiques par section (prioritaires sur le taux par défaut) :</p>${table([{ label: 'Section', k: 'nom' }, { label: 'Taux', h: (r) => (r.taux_horaire !== null ? `${num(r.taux_horaire)} €/h` : `défaut (${num(d.taux_defaut)} €/h)`) }, { label: '', h: (r) => `<button class="btn sec sm" data-act="sec-edit-c" data-id="${r.id}">Modifier</button>` }], d.sections)}</div>` : `<div class="card"><h2>Taux horaire en vigueur</h2><p><b>${num(d.taux_defaut)} €/h</b> par défaut.</p></div>`}
+   </div>
+   <div class="card" style="margin-top:1rem"><h2>Équipements : coût, immobilisation et décision réparer / remplacer</h2>${table([{ label: 'Équipement', h: (r) => `<b>${esc(r.code)}</b> ${esc(r.nom)}<div class="small">${esc(r.site || '')}</div>` }, { label: `Coût ${d.annee}`, h: (r) => eur(r.cout_annee) }, { label: 'Coût cumulé', h: (r) => eur(r.cout_total) },
+     { label: 'Prix d’achat', h: (r) => (r.prix_achat ? eur(r.prix_achat) : '<span class="small">non renseigné</span>') }, { label: 'Cumul / achat', h: (r) => (r.ratio === null ? '—' : `<span class="badge ${r.ratio >= 100 ? 'b-dark' : r.ratio >= 60 ? 'b-warn' : 'b-ok'}">${r.ratio} %</span>${r.ratio >= 60 ? '<div class="small">envisager le remplacement</div>' : ''}`) },
+     { label: 'Pannes', k: 'pannes' }, { label: 'Immobilisation', h: (r) => (r.pannes ? `${r.immo_h} h` : '—') }, { label: 'Disponibilité', h: (r) => (r.dispo === null ? '—' : `<span class="badge ${r.dispo < 90 ? 'b-warn' : 'b-ok'}">${num(r.dispo)} %</span>`) }], d.equipements, (r) => `data-act="eq-open" data-id="${r.id}"`)}</div>
+   <p class="small" style="margin-top:.8rem">Méthode : pièces = quantités sorties du stock pour l’intervention × prix unitaire actuel de l’article (0 € si le prix n’est pas renseigné) · main-d’œuvre = heures saisies × taux horaire (section ou défaut, figé à la clôture) · sous-traitance = montant saisi sur l’intervention. Les interventions annulées sont exclues ; celles sans équipement apparaissent sous « Sans site ». La disponibilité est indicative (base 24 h/24, interventions correctives, chevauchements non dédoublonnés).</p>`);
+}
+function budForm(d) {
+  const sites = S.lieux.filter((l) => !l.parent_id).map((l) => [l.id, l.nom]);
+  const cur = d ? { site_id: d.site || '', section_id: d.sec || '', montant: d.m } : {};
+  const secs = (S.coutData && S.coutData.sections || []).map((x) => [x.id, x.nom]);
+  formModal({ title: d ? 'Modifier le budget' : 'Nouveau budget', values: { annee: S.coutAn, ...cur },
+    note: 'Un budget par année et par périmètre : site, section, ou les deux. Laisser site et section vides = budget global. Montant 0 ou vide = suppression.',
+    fields: [{ k: 'annee', label: 'Année', type: 'number', req: true }, { k: 'montant', label: 'Montant (€)', type: 'number' }, { k: 'site_id', label: 'Site', type: 'select', options: sites }, { k: 'section_id', label: 'Section', type: 'select', options: secs }],
+    onSubmit: async (v) => { await api('budgets', 'PUT', v); closeModal(); toast('Budget enregistré'); render(); } });
 }
 
 /* ---------- Référentiels ---------- */
@@ -711,14 +807,16 @@ async function vSections() {
    <div class="card small" style="margin-bottom:1rem">Chaque section a <b>un seul formateur référent</b> : lui seul valide les modifications de ses apprentis. En son absence, l’administrateur peut valider (ou réaffecter la section à un autre formateur).</div>
    ${table([{ label: 'Section', h: (r) => `<b>${esc(r.nom)}</b>` }, { label: 'Apprentis', k: 'apprentis' },
      { label: 'Formateur référent', h: (r) => r.formateur ? esc(r.formateur) : '<span class="badge b-warn">Aucun — validation par l’admin</span>' },
+     { label: 'Taux horaire', h: (r) => (r.taux_horaire !== null && r.taux_horaire !== undefined ? `${num(r.taux_horaire)} €/h` : '<span class="small">taux par défaut</span>') },
      ...(adm ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="sec-edit" data-id="${r.id}">Changer le référent</button> <button class="btn dng sm" data-act="sec-del" data-id="${r.id}">Suppr.</button>` }] : [])], rows)}`);
 }
 function secForm(id) {
   const cur = id ? S.secRows.find((x) => x.id === Number(id)) : {};
   const opts = (S.secFos || []).map((u) => [u.id, `${u.prenom || ''} ${u.nom}`.trim()]);
   formModal({ title: id ? `Référent de « ${cur.nom} »` : 'Nouvelle section', values: cur,
-    fields: [...(id ? [] : [{ k: 'nom', label: 'Nom de la section', req: true, full: true }]), { k: 'formateur_id', label: 'Formateur référent', type: 'select', options: opts, full: true, hint: 'Vide = validation par l’administrateur uniquement' }],
-    onSubmit: async (d) => { if (id) await api('sections/' + id, 'PUT', { formateur_id: d.formateur_id || null }); else await api('sections', 'POST', { nom: d.nom, formateur_id: d.formateur_id || null }); closeModal(); toast('Enregistré'); render(); } });
+    fields: [...(id ? [] : [{ k: 'nom', label: 'Nom de la section', req: true, full: true }]), { k: 'formateur_id', label: 'Formateur référent', type: 'select', options: opts, full: true, hint: 'Vide = validation par l’administrateur uniquement' },
+      { k: 'taux_horaire', label: 'Taux horaire de la section (€/h)', type: 'number', full: true, hint: 'Vide = taux horaire par défaut (réglé dans Coûts & budgets). Sert à valoriser les heures sur les équipements de la section.' }],
+    onSubmit: async (d) => { if (id) await api('sections/' + id, 'PUT', { formateur_id: d.formateur_id || null, taux_horaire: d.taux_horaire === '' ? null : d.taux_horaire }); else { const n = await api('sections', 'POST', { nom: d.nom, formateur_id: d.formateur_id || null }); if (d.taux_horaire !== '') await api('sections/' + n.id, 'PUT', { taux_horaire: d.taux_horaire }); } closeModal(); toast('Enregistré'); render(); } });
 }
 function usForm(id) {
   const adm = can('users') || can('staff');
@@ -807,6 +905,24 @@ const A = {
   },
   'mail-test': async () => { const r = await api('notifications/test', 'POST', {}); toast('E-mail de test envoyé à ' + r.destinataire); render(); },
   'stat-j': (d) => { S.statJ = d.j; render(); },
+  'cout-dim': (d) => { S.coutDim = d.dim; render(); },
+  'sec-edit-c': async (d) => { S.secRows = await api('sections'); S.secFos = can('users') ? (await api('users')).filter((u) => u.role === 'formateur' && u.actif) : []; secForm(d.id); },
+  'cout-an': (d) => { S.coutAn = d.an; render(); },
+  'taux-save': async () => { await api('parametres', 'PUT', { taux_horaire_defaut: $('#taux-def').value }); toast('Taux horaire enregistré : il s’applique aux interventions clôturées à partir de maintenant'); render(); },
+  'bud-new': () => budForm(), 'bud-edit': (d) => budForm(d),
+  'export': async (d) => {
+    const res = await fetch(`/api/export/${d.t}${d.an ? '?annee=' + d.an : ''}`, { credentials: 'same-origin', headers: { 'x-requested-with': 'gmao', ...(S.sb ? { 'x-sandbox': S.sb } : {}) } });
+    if (!res.ok) throw new Error('Export impossible');
+    const url = URL.createObjectURL(await res.blob()); const a = document.createElement('a'); a.href = url; a.download = `marcel-${d.t}-${ymd(new Date())}.csv`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  },
+  'iv-chrono-start': (d) => { store.set(chronoKey(d.id), String(Date.now())); ivOpen(d.id); },
+  'iv-chrono-cancel': (d) => { store.set(chronoKey(d.id), ''); ivOpen(d.id); },
+  'iv-chrono-stop': async (d) => {
+    const t0 = Number(store.get(chronoKey(d.id)) || 0); if (!t0) return;
+    const add = Math.max(0.05, Math.round(((Date.now() - t0) / 3600000) * 20) / 20); const cur = Number(($('#tx-h') || {}).value) || 0;
+    await api('interventions/' + d.id, 'PUT', { duree_heures: Math.round((cur + add) * 100) / 100 }); store.set(chronoKey(d.id), ''); toast(`+ ${num(add)} h ajoutées`); ivOpen(d.id);
+  },
+  'iv-temps': async (d) => { await api('interventions/' + d.id, 'PUT', { duree_heures: $('#tx-h').value, cout_externe: $('#tx-e').value, prestataire: $('#tx-p').value }); toast('Temps et coûts enregistrés'); ivOpen(d.id); },
   'cal-nav': (d) => { const n = new Date(); const c = Number(d.d) === 0 ? { y: n.getFullYear(), m: n.getMonth() } : (() => { const x = new Date(S.cal.y, S.cal.m + Number(d.d), 1); return { y: x.getFullYear(), m: x.getMonth() }; })(); S.cal = c; render(); },
   'cal-day': (d) => calDay(d.date),
   'cal-open': (d) => { if (d.kind === 'iv') ivOpen(d.id); else { closeModal(); plForm(d.id); } },
@@ -821,7 +937,8 @@ const A = {
     const url = URL.createObjectURL(await res.blob()); const a = document.createElement('a'); a.href = url; a.download = d.nom; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   },
   'doc-up': async (d) => {
-    const f = $('#docf').files[0]; if (!f) throw new Error('Choisissez un fichier');
+    let f = $('#docf').files[0] || ($('#docp') && $('#docp').files[0]); if (!f) throw new Error('Choisissez un fichier ou une photo');
+    f = await prepImage(f);
     if (f.size > 3 * 1024 * 1024) throw new Error('Fichier trop volumineux (3 Mo maximum)');
     const res = await fetch(`/api/documents?entite=${d.ent}&id=${d.id}&nom=${encodeURIComponent(f.name)}`, { method: 'POST', credentials: 'same-origin', headers: { 'x-requested-with': 'gmao', 'content-type': 'application/octet-stream', ...(S.sb ? { 'x-sandbox': S.sb } : {}) }, body: f });
     const j = await res.json().catch(() => ({})); if (!res.ok) throw new Error(j.error || 'Envoi impossible');
@@ -901,6 +1018,13 @@ document.addEventListener('input', (e) => { const el = e.target; if (el.dataset 
 document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset && el.dataset.filter && el.tagName === 'SELECT') applyFilter(el);
+  if (el.dataset && el.dataset.ivck) {
+    const id = el.dataset.ivck; const boxes = [...document.querySelectorAll(`[data-ivck="${id}"]`)];
+    const cl = boxes.map((b) => ({ t: b.parentElement.querySelector('span').textContent, ok: b.checked }));
+    try { await api('interventions/' + id, 'PUT', { checklist: cl }); const p = $('#ckp'); if (p) p.textContent = `${cl.filter((x) => x.ok).length}/${cl.length}`; } catch (err) { el.checked = !el.checked; toast(err.message); }
+    return;
+  }
+  if (el.dataset && 'an' in el.dataset) { S.coutAn = el.value; render(); return; }
   if (el.dataset && 'sitesel' in el.dataset) { S.site = el.value || ''; store.set('marcel_site', S.site); render(); return; }
   if (el.dataset && 'sbsel' in el.dataset) { S.sb = el.value || null; store.set('marcel_sb', S.sb); location.hash = '#/dashboard'; await boot(); }
 });

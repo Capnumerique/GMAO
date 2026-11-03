@@ -1,0 +1,21 @@
+-- MARCEL v11 : coûts complets (taux horaire, sous-traitance), budgets, fiche d'achat/garantie, contrôles réglementaires, check-lists, modèles
+CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+INSERT INTO parametres (cle, valeur) VALUES ('taux_horaire_defaut', '45') ON CONFLICT (cle) DO NOTHING;
+ALTER TABLE sections ADD COLUMN IF NOT EXISTS taux_horaire NUMERIC(8,2);
+ALTER TABLE equipements ADD COLUMN IF NOT EXISTS date_achat DATE;
+ALTER TABLE equipements ADD COLUMN IF NOT EXISTS prix_achat NUMERIC(12,2);
+ALTER TABLE equipements ADD COLUMN IF NOT EXISTS fournisseur TEXT;
+ALTER TABLE equipements ADD COLUMN IF NOT EXISTS fin_garantie DATE;
+ALTER TABLE equipements ADD COLUMN IF NOT EXISTS contrat_maintenance TEXT;
+ALTER TABLE equipements ADD COLUMN IF NOT EXISTS section_id INT REFERENCES sections(id) ON DELETE SET NULL;
+ALTER TABLE interventions ADD COLUMN IF NOT EXISTS cout_externe NUMERIC(12,2);
+ALTER TABLE interventions ADD COLUMN IF NOT EXISTS prestataire TEXT;
+ALTER TABLE interventions ADD COLUMN IF NOT EXISTS taux_horaire NUMERIC(8,2);
+ALTER TABLE interventions ADD COLUMN IF NOT EXISTS heures_apprenants NUMERIC(8,2);
+ALTER TABLE interventions ADD COLUMN IF NOT EXISTS checklist JSONB;
+ALTER TABLE plans_preventifs ADD COLUMN IF NOT EXISTS reglementaire BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE plans_preventifs ADD COLUMN IF NOT EXISTS organisme TEXT;
+ALTER TABLE plans_preventifs ADD COLUMN IF NOT EXISTS checklist JSONB;
+CREATE TABLE IF NOT EXISTS budgets (id SERIAL PRIMARY KEY, annee INT NOT NULL, site_id INT REFERENCES lieux(id) ON DELETE CASCADE, section_id INT REFERENCES sections(id) ON DELETE CASCADE, montant NUMERIC(12,2) NOT NULL CHECK (montant >= 0));
+CREATE UNIQUE INDEX IF NOT EXISTS budgets_uniq ON budgets (annee, COALESCE(site_id,0), COALESCE(section_id,0));
+CREATE TABLE IF NOT EXISTS modeles_intervention (id SERIAL PRIMARY KEY, titre TEXT NOT NULL, description TEXT, type TEXT NOT NULL DEFAULT 'curatif' CHECK (type IN ('curatif','preventif','amelioration')), priorite TEXT NOT NULL DEFAULT 'normale', checklist JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT now());

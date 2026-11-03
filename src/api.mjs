@@ -31,11 +31,11 @@ const ROLE_PERIM = { formateur: "pedagogique", apprenant: "pedagogique", technic
 const STAFF_ROLES = ["technicien", "prestataire", "utilisateur", "lecteur"]; // gérés par le Responsable Opérations
 const fixPerim = (u) => { if (u && ROLE_PERIM[u.role]) u.perimetre = ROLE_PERIM[u.role]; return u; };
 const BASE_CAPS = {
-  admin: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "del", "users", "journal", "sandbox", "scenario", "apprenants", "valider"],
-  responsable: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "del", "staff"],
-  pilote: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w"],
+  admin: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "del", "users", "journal", "sandbox", "scenario", "apprenants", "valider", "couts"],
+  responsable: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "del", "staff", "couts"],
+  pilote: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "couts"],
   technicien: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w"],
-  formateur: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "sandbox", "scenario", "apprenants", "valider"],
+  formateur: ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "ref.w", "sandbox", "scenario", "apprenants", "valider", "couts"],
   apprenant: [],
   utilisateur: ["iv.c"],
   lecteur: ["journal"],
@@ -47,9 +47,9 @@ const SANDBOX_CAPS = ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "del"];
 const RES = {
   equipements: {
     table: "equipements", alias: "e", key: "eq", sb: true,
-    select: `SELECT e.*, c.nom AS categorie, COALESCE(pl.nom || ' › ' || l.nom, l.nom) AS lieu, COALESCE(pl.nom, l.nom) AS site, ${NAME("u")} AS responsable`,
+    select: `SELECT e.*, (SELECT nom FROM sections WHERE id=e.section_id) AS section, (e.fin_garantie IS NOT NULL AND e.fin_garantie >= current_date) AS sous_garantie, c.nom AS categorie, COALESCE(pl.nom || ' › ' || l.nom, l.nom) AS lieu, COALESCE(pl.nom, l.nom) AS site, ${NAME("u")} AS responsable`,
     from: `FROM equipements e LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id LEFT JOIN users u ON u.id=e.responsable_id`,
-    fields: { code: "text", nom: "text", domaine: "text", categorie_id: "int", lieu_id: "int", marque: "text", modele: "text", numero_serie: "text", date_mise_service: "date", statut: "text", criticite: "text", responsable_id: "int", notes: "text" },
+    fields: { code: "text", nom: "text", domaine: "text", categorie_id: "int", lieu_id: "int", marque: "text", modele: "text", numero_serie: "text", date_mise_service: "date", statut: "text", criticite: "text", responsable_id: "int", notes: "text", date_achat: "date", prix_achat: "num", fournisseur: "text", fin_garantie: "date", contrat_maintenance: "text", section_id: "int" },
     required: ["nom", "domaine"],
     filters: { domaine: "e.domaine", statut: "e.statut", categorie_id: "e.categorie_id", lieu_id: "e.lieu_id", criticite: "e.criticite" },
     search: ["e.nom", "e.code", "e.marque", "e.modele", "e.numero_serie"],
@@ -69,7 +69,7 @@ const RES = {
     table: "interventions", alias: "i", key: "iv", sb: true,
     select: `SELECT i.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, ${NAME("d")} AS demandeur, ${NAME("a")} AS assigne, (i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date) AS en_retard`,
     from: `FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id LEFT JOIN users d ON d.id=i.demandeur_id LEFT JOIN users a ON a.id=i.assigne_id`,
-    fields: { titre: "text", description: "text", type: "text", priorite: "text", statut: "text", equipement_id: "int", assigne_id: "int", date_prevue: "date", duree_heures: "num", commentaire_cloture: "text" },
+    fields: { titre: "text", description: "text", type: "text", priorite: "text", statut: "text", equipement_id: "int", assigne_id: "int", date_prevue: "date", duree_heures: "num", commentaire_cloture: "text", cout_externe: "num", prestataire: "text", heures_apprenants: "num", checklist: "json" },
     required: ["titre"],
     filters: { statut: "i.statut", type: "i.type", priorite: "i.priorite", equipement_id: "i.equipement_id", assigne_id: "i.assigne_id", domaine: "e.domaine" },
     search: ["i.titre", "i.description", "e.nom", "e.code"],
@@ -79,9 +79,9 @@ const RES = {
     table: "plans_preventifs", alias: "p", key: "pl", sb: true,
     select: `SELECT p.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, ${NAME("a")} AS assigne, (p.actif AND p.prochaine_date <= current_date) AS du`,
     from: `FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id LEFT JOIN users a ON a.id=p.assigne_id`,
-    fields: { titre: "text", description: "text", equipement_id: "int", periodicite_jours: "int", prochaine_date: "date", assigne_id: "int", actif: "bool" },
+    fields: { titre: "text", description: "text", equipement_id: "int", periodicite_jours: "int", prochaine_date: "date", assigne_id: "int", actif: "bool", reglementaire: "bool", organisme: "text", checklist: "json" },
     required: ["titre", "equipement_id", "periodicite_jours", "prochaine_date"],
-    filters: { equipement_id: "p.equipement_id", actif: "p.actif", domaine: "e.domaine" },
+    filters: { equipement_id: "p.equipement_id", actif: "p.actif", domaine: "e.domaine", reglementaire: "p.reglementaire" },
     search: ["p.titre", "e.nom", "e.code"],
     order: "p.prochaine_date", write: "pl.w", del: "pl.w", domcol: "e.domaine",
   },
@@ -146,6 +146,12 @@ function coerce(def, body, partial, only) {
       if (t === "int") { v = parseInt(v, 10); if (Number.isNaN(v)) fail(400, `Valeur invalide : ${f}`); }
       else if (t === "num") { v = Number(String(v).replace(",", ".")); if (!Number.isFinite(v)) fail(400, `Valeur invalide : ${f}`); }
       else if (t === "bool") v = v === true || v === "true";
+      else if (t === "json") {
+        let arr = v; if (typeof arr === "string") { try { arr = JSON.parse(arr); } catch { arr = String(arr).split("\n"); } }
+        if (!Array.isArray(arr)) fail(400, `Valeur invalide : ${f}`);
+        arr = arr.slice(0, 60).map((x) => (typeof x === "string" ? { t: x, ok: false } : { t: String(x?.t ?? ""), ok: !!x?.ok })).map((x) => ({ t: x.t.trim().slice(0, 200), ok: x.ok })).filter((x) => x.t);
+        v = arr.length ? JSON.stringify(arr) : null;
+      }
       else if (t === "date") { if (!/^\d{4}-\d{2}-\d{2}/.test(String(v))) fail(400, `Date invalide : ${f}`); v = String(v).slice(0, 10); }
       else { v = String(v).trim(); if (v === "") v = null; }
     }
@@ -199,6 +205,45 @@ async function sandboxCtx(req, me) {
   return { me, sb, sandbox, caps, propose };
 }
 
+
+// ---------------------------------------------------------------- Coûts
+const tauxDefaut = async () => { const r = (await q("SELECT valeur FROM parametres WHERE cle='taux_horaire_defaut'"))[0]; const n = Number(r?.valeur); return Number.isFinite(n) ? n : 45; };
+/** Une ligne par intervention (hors annulées) avec coût pièces / main-d'œuvre / sous-traitance. */
+async function coutRows(where) {
+  return q(`SELECT i.id, i.titre, i.type, i.statut, COALESCE(i.date_cloture, i.date_demande) AS d, i.date_demande, i.date_cloture,
+      COALESCE(i.duree_heures,0)::float8 AS h, COALESCE(i.heures_apprenants,0)::float8 AS ha, i.prestataire,
+      e.id AS eid, e.code, e.nom AS enom, e.prix_achat::float8 AS prix_achat, e.categorie_id, COALESCE(c.nom,'Sans catégorie') AS categorie, COALESCE(e.domaine,'—') AS domaine, e.section_id, COALESCE(sec.nom,'Sans section') AS section,
+      COALESCE(pl.id,l.id,0) AS site_id, COALESCE(pl.nom,l.nom,'Sans site') AS site, COALESCE(CASE WHEN l.parent_id IS NULL THEN NULL ELSE l.id END,0) AS espace_id, COALESCE(CASE WHEN l.parent_id IS NULL THEN NULL ELSE l.nom END,'Espace non précisé') AS espace,
+      (COALESCE(i.duree_heures,0) * COALESCE(i.taux_horaire, sec.taux_horaire, $1::numeric))::float8 AS mo,
+      COALESCE(i.cout_externe,0)::float8 AS ext,
+      COALESCE((SELECT sum(-m.delta * COALESCE(st.prix_unitaire,0)) FROM mouvements_stock m JOIN stocks st ON st.id=m.stock_id WHERE m.intervention_id=i.id AND m.delta<0),0)::float8 AS pieces
+    FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN sections sec ON sec.id=e.section_id
+    LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id ${where ? where + " AND" : "WHERE"} i.statut<>'annulee' ORDER BY d LIMIT 50000`, [await tauxDefaut()]);
+}
+const r2 = (n) => Math.round(n * 100) / 100;
+function agregerCouts(rows, annee, budgets = []) {
+  const yr = rows.filter((r) => new Date(r.d).getFullYear() === annee);
+  const sum = (arr) => arr.reduce((t, r) => ({ pieces: t.pieces + r.pieces, mo: t.mo + r.mo, ext: t.ext + r.ext, heures: t.heures + r.h, heures_apprenants: t.heures_apprenants + r.ha, interventions: t.interventions + 1 }), { pieces: 0, mo: 0, ext: 0, heures: 0, heures_apprenants: 0, interventions: 0 });
+  const fin = (o) => ({ ...o, pieces: r2(o.pieces), mo: r2(o.mo), ext: r2(o.ext), heures: r2(o.heures), heures_apprenants: r2(o.heures_apprenants), total: r2(o.pieces + o.mo + o.ext) });
+  const group = (arr, kf, lf, idf) => { const m = new Map(); for (const r of arr) { const k = kf(r); if (!m.has(k)) m.set(k, { id: idf ? idf(r) : null, label: lf(r), rows: [] }); m.get(k).rows.push(r); } return [...m.values()].map((g) => ({ id: g.id, label: g.label, ...fin(sum(g.rows)) })).sort((x, y) => y.total - x.total || String(x.label).localeCompare(String(y.label), "fr")); };
+  const mensuel = Array.from({ length: 12 }, (_, i) => fin(sum(yr.filter((r) => new Date(r.d).getMonth() === i))));
+  const mois = mensuel.map((m, i) => ({ mois: i + 1, ...m }));
+  const now = Date.now(), y0 = new Date(annee, 0, 1).getTime(), y1 = Math.min(now, new Date(annee + 1, 0, 1).getTime()), periodH = Math.max(1, (y1 - y0) / 3600000);
+  const eqs = new Map();
+  for (const r of rows) { if (!r.eid) continue; const e = eqs.get(r.eid) || { id: r.eid, code: r.code, nom: r.enom, site: r.site, prix_achat: r.prix_achat, cout_total: 0, cout_annee: 0, pannes: 0, immo_h: 0 }; e.cout_total += r.pieces + r.mo + r.ext;
+    if (new Date(r.d).getFullYear() === annee) { e.cout_annee += r.pieces + r.mo + r.ext; if (r.type === "curatif") { e.pannes++; const a0 = Math.max(y0, new Date(r.date_demande).getTime()), a1 = Math.min(y1, r.date_cloture ? new Date(r.date_cloture).getTime() : now); e.immo_h += Math.max(0, (a1 - a0) / 3600000); } }
+    eqs.set(r.eid, e); }
+  const equipements = [...eqs.values()].filter((e) => e.cout_annee > 0 || e.pannes > 0).map((e) => ({ id: e.id, code: e.code, nom: e.nom, site: e.site, prix_achat: e.prix_achat, cout_annee: r2(e.cout_annee), cout_total: r2(e.cout_total), ratio: e.prix_achat ? Math.round((e.cout_total / e.prix_achat) * 100) : null, pannes: e.pannes, immo_h: Math.round(e.immo_h), dispo: e.pannes ? Math.max(0, Math.round((1 - Math.min(1, e.immo_h / periodH)) * 1000) / 10) : null })).sort((x, y) => y.cout_annee - x.cout_annee).slice(0, 15);
+  const bud = budgets.filter((b) => b.annee === annee).map((b) => { const real = sum(yr.filter((r) => (b.site_id == null || r.site_id === b.site_id) && (b.section_id == null || r.section_id === b.section_id))); const realise = r2(real.pieces + real.mo + real.ext); const montant = Number(b.montant); return { ...b, montant, realise, pct: montant ? Math.round((realise / montant) * 100) : null }; });
+  return { annee, total: fin(sum(yr)), par_site: group(yr, (r) => r.site_id, (r) => r.site, (r) => r.site_id), par_espace: group(yr, (r) => r.site_id + "/" + r.espace_id, (r) => `${r.site} › ${r.espace}`), par_section: group(yr, (r) => r.section_id || 0, (r) => r.section, (r) => r.section_id), par_categorie: group(yr, (r) => r.categorie_id || 0, (r) => r.categorie), par_domaine: group(yr, (r) => r.domaine, (r) => (r.domaine === "batiment" ? "Bâtiment" : r.domaine === "pedagogique" ? "Pédagogique" : "Autre")), par_type: group(yr, (r) => r.type, (r) => ({ curatif: "Curatif", preventif: "Préventif", amelioration: "Amélioration" })[r.type] || r.type), mensuel: mois, equipements, budgets: bud };
+}
+const csvCell = (v) => { if (v === null || v === undefined) return ""; if (v instanceof Date) v = v.toISOString().slice(0, 10); let t = String(v); if (typeof v === "string" && /^[=+\-@\t\r]/.test(t) && !/^-?\d+([.,]\d+)?$/.test(t)) t = "'" + t; return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+const toCsv = (rows, cols) => "﻿" + [cols.map((c2) => csvCell(c2[1])).join(";"), ...rows.map((r) => cols.map((c2) => csvCell(typeof c2[0] === "function" ? c2[0](r) : r[c2[0]])).join(";"))].join("\r\n");
+const closeFix = "UPDATE interventions SET date_cloture = CASE WHEN statut='terminee' THEN COALESCE(date_cloture, now()) ELSE NULL END WHERE id=$1";
+async function figerTaux(id) {
+  await q("UPDATE interventions i SET taux_horaire = COALESCE((SELECT sc.taux_horaire FROM equipements e JOIN sections sc ON sc.id=e.section_id WHERE e.id=i.equipement_id), $2::numeric) WHERE i.id=$1 AND i.statut='terminee' AND i.taux_horaire IS NULL", [id, await tauxDefaut()]);
+}
+
 // ---------------------------------------------------------------- Préventif
 async function genererPlan(planId, userId) {
   const p = (await q("SELECT * FROM plans_preventifs WHERE id=$1 AND actif", [planId]))[0];
@@ -207,9 +252,9 @@ async function genererPlan(planId, userId) {
   const claim = await q("UPDATE plans_preventifs SET prochaine_date = GREATEST(prochaine_date, current_date) + periodicite_jours WHERE id=$1 AND prochaine_date=$2 RETURNING id", [p.id, p.prochaine_date]);
   if (!claim.length) return null;
   const rows = await q(
-    `INSERT INTO interventions (titre, description, type, priorite, statut, equipement_id, demandeur_id, assigne_id, date_prevue, plan_id, sandbox_id)
-     VALUES ($1,$2,'preventif','normale','planifiee',$3,$4,$5,$6,$7,$8) RETURNING id`,
-    [p.titre, p.description, p.equipement_id, userId, p.assigne_id, p.prochaine_date, p.id, p.sandbox_id]);
+    `INSERT INTO interventions (titre, description, type, priorite, statut, equipement_id, demandeur_id, assigne_id, date_prevue, plan_id, sandbox_id, checklist)
+     VALUES ($1,$2,'preventif','normale','planifiee',$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+    [p.titre, p.description, p.equipement_id, userId, p.assigne_id, p.prochaine_date, p.id, p.sandbox_id, Array.isArray(p.checklist) && p.checklist.length ? JSON.stringify(p.checklist.map((x) => ({ t: x.t, ok: false }))) : null]);
   return rows[0].id;
 }
 /** Génération quotidienne automatique (production), déclenchée à l'ouverture du tableau de bord. */
@@ -374,6 +419,10 @@ async function construireDigest(u, appUrl) {
     const dem = await q(`SELECT i.titre, e.code, e.nom AS enom, i.priorite FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND i.statut='demandee' AND i.assigne_id IS NULL ${perim} ORDER BY i.id LIMIT 20`);
     add("Demandes à traiter (non assignées)", dem.map((i) => `${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""}${i.priorite === "urgente" || i.priorite === "haute" ? " · priorité " + i.priorite : ""}`), "#0EA3DD");
     const stk = await q(`SELECT s.designation, s.reference, s.quantite, s.unite, s.seuil_alerte FROM stocks s WHERE s.sandbox_id IS NULL AND s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte ${permS} ORDER BY s.designation LIMIT 20`);
+    const reg = await q(`SELECT p.titre, p.prochaine_date, p.organisme, e.code, e.nom AS enom FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.reglementaire AND p.prochaine_date <= current_date + 30 ${perim} ORDER BY p.prochaine_date LIMIT 20`);
+    add("Contrôles réglementaires à échéance (30 jours)", reg.map((x) => `${String(x.prochaine_date).slice(0, 10) < new Date().toISOString().slice(0, 10) ? "⚠ En retard · " : ""}${x.titre}${x.organisme ? " (" + x.organisme + ")" : ""} — ${x.code} ${x.enom} (échéance ${fmtD(x.prochaine_date)})`), "#E3051A");
+    const gar = await q(`SELECT e.code, e.nom AS enom, e.fin_garantie FROM equipements e WHERE e.sandbox_id IS NULL AND e.fin_garantie BETWEEN current_date AND current_date + 60 ${perim} ORDER BY e.fin_garantie LIMIT 20`);
+    add("Garanties qui se terminent (60 jours)", gar.map((x) => `${x.code} ${x.enom} — fin de garantie le ${fmtD(x.fin_garantie)} : faites constater les défauts avant cette date`), "#F2A900");
     add("Stocks sous le seuil d'alerte", stk.map((x) => `${x.designation} (${x.reference}) : ${Number(x.quantite)} ${x.unite} pour un seuil de ${Number(x.seuil_alerte)}`), "#014560");
   }
   if (u.role === "admin" || u.role === "formateur") {
@@ -407,7 +456,33 @@ async function lancerNotifications(appUrl) {
       erreurs++; await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut, erreur) VALUES ($1,$2,$3,$4,'erreur',$5)", [u.id, u.email, d ? d.sujet : "(construction)", d ? d.n : 0, String(e.message || e).slice(0, 300)]).catch(() => {});
     }
   }
-  return { envoyes, erreurs, destinataires: users.length };
+  const rapport = await rapportMensuel(appUrl).catch((e) => ({ envoye: false, raison: String(e.message || e).slice(0, 120) }));
+  return { envoyes, erreurs, destinataires: users.length, rapport };
+}
+const MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+/** Bilan mensuel des coûts envoyé aux administrateurs durant les premiers jours du mois. */
+async function rapportMensuel(appUrl, force = false) {
+  const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Paris" }));
+  if (!force && now.getDate() > 5) return { envoye: false, raison: "hors période" };
+  const dejaFait = Number((await q("SELECT count(*)::int AS n FROM notifications_log WHERE sujet LIKE 'MARCEL · Bilan%' AND statut='envoye' AND created_at >= date_trunc('month', now())"))[0].n);
+  if (dejaFait && !force) return { envoye: false, raison: "déjà envoyé" };
+  const prec = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const rows = await coutRows("WHERE i.sandbox_id IS NULL");
+  const an = agregerCouts(rows, prec.getFullYear(), await q("SELECT annee, site_id, section_id, montant::float8 AS montant FROM budgets"));
+  const m = an.mensuel[prec.getMonth()];
+  const eur = (n) => Number(n || 0).toLocaleString("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
+  const lignes = [`Coût total du mois : ${eur(m.total)} (pièces ${eur(m.pieces)}, main-d'œuvre ${eur(m.mo)}, sous-traitance ${eur(m.ext)}) pour ${m.interventions} intervention(s) et ${m.heures} h`, `Cumul ${prec.getFullYear()} : ${eur(an.total.total)}`,
+    ...an.par_site.slice(0, 6).map((x) => `Site ${x.label} : ${eur(x.total)} sur l'année`), ...an.budgets.filter((b) => b.pct !== null).map((b) => `Budget ${b.site || "global"}${b.section ? " / " + b.section : ""} : ${eur(b.realise)} sur ${eur(b.montant)} (${b.pct} %)${b.pct >= 100 ? " — DÉPASSÉ" : b.pct >= 80 ? " — à surveiller" : ""}`)];
+  const dest = await q("SELECT id, email, nom, prenom FROM users WHERE actif AND notif AND role='admin' AND email LIKE '%@%' ORDER BY id LIMIT 20");
+  const titre = `Bilan de maintenance — ${MOIS_FR[prec.getMonth()]} ${prec.getFullYear()}`;
+  const sujet = `MARCEL · ${titre}`;
+  let n = 0;
+  for (const u of dest) {
+    const html = `<div style="background:#EAF0F4;padding:20px 0"><table role="presentation" style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;overflow:hidden;font-family:Arial,sans-serif;width:100%"><tr><td style="background:#015B7D;color:#fff;padding:18px 24px"><div style="font-size:24px;font-weight:bold;letter-spacing:1px">MARCEL</div><div style="font-size:12px;opacity:.85">${escH(titre)}</div></td></tr><tr><td style="padding:22px 24px;color:#181818;font-size:14px;line-height:1.5"><p style="margin:0 0 10px">Bonjour ${escH(u.prenom || u.nom)}, voici le bilan financier de la maintenance.</p><ul style="margin:0;padding-left:20px">${lignes.map((l) => `<li style="margin:4px 0">${escH(l)}</li>`).join("")}</ul><p style="margin:18px 0 0;font-size:12px;color:#4A4A49">Le coût des pièces utilise le prix unitaire actuel ; les heures sont valorisées au taux horaire en vigueur lors de la clôture.</p><p style="margin:18px 0 0"><a href="${escH(appUrl)}#/couts" style="background:#015B7D;color:#fff;text-decoration:none;padding:10px 20px;border-radius:20px;font-weight:bold;display:inline-block">Voir le détail</a></p>${signatureHtml()}</td></tr></table></div>`;
+    try { await envoyerMail({ to: u.email, nom: `${u.prenom || ""} ${u.nom}`.trim(), sujet, html, text: `${titre}\n\n${lignes.map((l) => " - " + l).join("\n")}\n\n${appUrl}\n\n${SIGNATURE_TXT}` }); await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut) VALUES ($1,$2,$3,$4,'envoye')", [u.id, u.email, sujet, lignes.length]); n++; }
+    catch (e) { await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut, erreur) VALUES ($1,$2,$3,$4,'erreur',$5)", [u.id, u.email, sujet, lignes.length, String(e.message || e).slice(0, 300)]).catch(() => {}); }
+  }
+  return { envoye: n > 0, destinataires: n };
 }
 const sameStr = (a, b) => { if (a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; };
 
@@ -620,13 +695,82 @@ async function handle(req, segs, url, inject) {
     return json({ jours, site: siteId, synthese: { pannes: tot.pannes, preventives: tot.preventives, part_preventif: tot.pannes + tot.preventives ? Math.round((tot.preventives / (tot.pannes + tot.preventives)) * 100) : null, mttr, cout: total[0].cout, lignes_sans_prix: total[0].sans_prix }, sites, equipements: top, mensuel: mois });
   }
 
+  // ---------- Paramètres (taux horaire) et budgets
+  if (a === "parametres") {
+    if (method === "GET") { need(ctx, "couts", "users"); return json({ taux_horaire_defaut: await tauxDefaut() }); }
+    if (method === "PUT") {
+      need(ctx, "users"); const body = await req.json(); const t = Number(String(body.taux_horaire_defaut).replace(",", "."));
+      if (!Number.isFinite(t) || t < 0 || t > 1000) fail(400, "Taux horaire invalide (0 à 1000 €/h)");
+      await q("INSERT INTO parametres (cle, valeur) VALUES ('taux_horaire_defaut',$1) ON CONFLICT (cle) DO UPDATE SET valeur=EXCLUDED.valeur, updated_at=now()", [String(t)]);
+      await log(ctx, "update", "parametres", null, `taux horaire par défaut : ${t} €/h`);
+      return json({ taux_horaire_defaut: t });
+    }
+    fail(405, "Méthode non supportée");
+  }
+  if (a === "budgets") {
+    if (method === "GET") { need(ctx, "couts"); const an = parseInt(url.searchParams.get("annee") || "", 10) || new Date().getFullYear(); return json(await q("SELECT b.id, b.annee, b.site_id, b.section_id, b.montant::float8 AS montant, l.nom AS site, s.nom AS section FROM budgets b LEFT JOIN lieux l ON l.id=b.site_id LEFT JOIN sections s ON s.id=b.section_id WHERE b.annee=$1 ORDER BY l.nom NULLS FIRST, s.nom NULLS FIRST", [an])); }
+    if (method === "PUT") {
+      need(ctx, "users"); const body = await req.json();
+      const annee = parseInt(body.annee, 10); if (!annee || annee < 2020 || annee > 2100) fail(400, "Année invalide");
+      const site = body.site_id ? idOf(String(body.site_id)) : null, sec = body.section_id ? idOf(String(body.section_id)) : null;
+      const m = body.montant === "" || body.montant === null || body.montant === undefined ? 0 : Number(String(body.montant).replace(",", "."));
+      if (!Number.isFinite(m) || m < 0 || m > 1e9) fail(400, "Montant invalide");
+      if (!m) await q("DELETE FROM budgets WHERE annee=$1 AND COALESCE(site_id,0)=COALESCE($2::int,0) AND COALESCE(section_id,0)=COALESCE($3::int,0)", [annee, site, sec]);
+      else await q("INSERT INTO budgets (annee, site_id, section_id, montant) VALUES ($1,$2,$3,$4) ON CONFLICT (annee, COALESCE(site_id,0), COALESCE(section_id,0)) DO UPDATE SET montant=EXCLUDED.montant", [annee, site, sec, m]);
+      await log(ctx, "update", "budgets", null, `${annee} site ${site ?? "—"} section ${sec ?? "—"} : ${m} €`);
+      return json({ ok: true });
+    }
+    fail(405, "Méthode non supportée");
+  }
+  // ---------- Coûts et bilans financiers
+  if (a === "couts" && method === "GET") {
+    need(ctx, "couts");
+    const annee = parseInt(url.searchParams.get("annee") || "", 10) || new Date().getFullYear();
+    const rows = await coutRows(whereOf(ctx, "interventions"));
+    const budgets = ctx.me.perimetre === "tous" ? await q("SELECT b.id, b.annee, b.site_id, b.section_id, b.montant::float8 AS montant, l.nom AS site, s.nom AS section FROM budgets b LEFT JOIN lieux l ON l.id=b.site_id LEFT JOIN sections s ON s.id=b.section_id WHERE b.annee=$1 ORDER BY l.nom NULLS FIRST, s.nom NULLS FIRST", [annee]) : [];
+    const annees = [...new Set(rows.map((r) => new Date(r.d).getFullYear()).concat([new Date().getFullYear()]))].sort((x, y) => y - x);
+    const sections = await q("SELECT id, nom, taux_horaire::float8 AS taux_horaire FROM sections ORDER BY nom");
+    return json({ ...agregerCouts(rows, annee, budgets), annees, taux_defaut: await tauxDefaut(), sections, peut_regler: has(ctx, "users"), perimetre: ctx.me.perimetre });
+  }
+  // ---------- Exports CSV
+  if (a === "export" && method === "GET") {
+    const type = b; const stamp = new Date().toISOString().slice(0, 10);
+    const out = (rows, cols) => new Response(toCsv(rows, cols), { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="marcel-${type}-${stamp}.csv"`, "cache-control": "no-store" } });
+    const dt = (v) => (v ? new Date(v).toISOString().slice(0, 10) : "");
+    const nb = (v) => (v === null || v === undefined ? "" : String(Number(v)).replace(".", ","));
+    if (type === "couts") {
+      need(ctx, "couts");
+      const annee = parseInt(url.searchParams.get("annee") || "", 10) || new Date().getFullYear();
+      const rows = (await coutRows(whereOf(ctx, "interventions"))).filter((r) => new Date(r.d).getFullYear() === annee);
+      await log(ctx, "export", "couts", null, String(annee));
+      return out(rows, [["id", "N°"], [(r) => dt(r.d), "Date"], ["site", "Site"], ["espace", "Espace"], ["section", "Section"], ["categorie", "Catégorie"], ["domaine", "Domaine"], ["code", "Équipement"], ["enom", "Désignation"], ["type", "Type"], ["titre", "Intervention"], [(r) => nb(r.h), "Heures"], [(r) => nb(r.ha), "Heures apprenants"], [(r) => nb(r2(r.mo)), "Main-d'œuvre (€)"], [(r) => nb(r2(r.pieces)), "Pièces (€)"], [(r) => nb(r2(r.ext)), "Sous-traitance (€)"], [(r) => nb(r2(r.mo + r.pieces + r.ext)), "Total (€)"], ["prestataire", "Prestataire"]]);
+    }
+    if (type === "interventions") { need(ctx, "couts", "iv.w"); const rows = await q(`${RES.interventions.select} ${RES.interventions.from} ${whereOf(ctx, "interventions")} ORDER BY i.id DESC LIMIT 20000`); await log(ctx, "export", "interventions", null, String(rows.length)); return out(rows, [["id", "N°"], ["titre", "Titre"], ["type", "Type"], ["priorite", "Priorité"], ["statut", "Statut"], ["equipement_code", "Équipement"], ["equipement_nom", "Désignation"], ["demandeur", "Demandeur"], ["assigne", "Assigné à"], [(r) => dt(r.date_demande), "Demandée le"], [(r) => dt(r.date_prevue), "Prévue le"], [(r) => dt(r.date_cloture), "Clôturée le"], [(r) => nb(r.duree_heures), "Heures"], [(r) => nb(r.cout_externe), "Sous-traitance (€)"], ["prestataire", "Prestataire"], ["commentaire_cloture", "Commentaire de clôture"]]); }
+    if (type === "equipements") { need(ctx, "eq.w"); const rows = await q(`${RES.equipements.select} ${RES.equipements.from} ${whereOf(ctx, "equipements")} ORDER BY e.code LIMIT 20000`); await log(ctx, "export", "equipements", null, String(rows.length)); return out(rows, [["code", "Code"], ["nom", "Désignation"], ["domaine", "Domaine"], ["categorie", "Catégorie"], ["site", "Site"], ["lieu", "Lieu"], ["section", "Section"], ["marque", "Marque"], ["modele", "Modèle"], ["numero_serie", "N° de série"], ["statut", "Statut"], ["criticite", "Criticité"], [(r) => dt(r.date_achat), "Acheté le"], [(r) => nb(r.prix_achat), "Prix d'achat (€)"], ["fournisseur", "Fournisseur"], [(r) => dt(r.fin_garantie), "Fin de garantie"], ["contrat_maintenance", "Contrat de maintenance"]]); }
+    if (type === "stocks") { need(ctx, "st.w"); const rows = await q(`${RES.stocks.select} ${RES.stocks.from} ${whereOf(ctx, "stocks")} ORDER BY s.designation LIMIT 20000`); await log(ctx, "export", "stocks", null, String(rows.length)); return out(rows, [["reference", "Référence"], ["designation", "Désignation"], ["type", "Type"], ["domaine", "Domaine"], [(r) => nb(r.quantite), "Quantité"], ["unite", "Unité"], [(r) => nb(r.seuil_alerte), "Seuil d'alerte"], [(r) => nb(r.prix_unitaire), "Prix unitaire (€)"], [(r) => nb(r.quantite * (r.prix_unitaire || 0)), "Valeur (€)"], ["fournisseur", "Fournisseur"], ["repartition", "Répartition par zone"]]); }
+    fail(404, "Export inconnu");
+  }
+  // ---------- Modèles d'intervention
+  if (a === "modeles") {
+    need(ctx, "iv.w");
+    if (method === "GET") return json(await q("SELECT id, titre, description, type, priorite, checklist FROM modeles_intervention ORDER BY titre LIMIT 200"));
+    if (method === "POST") {
+      const body = await req.json(); const titre = s(body.titre); if (!titre) fail(400, "Champ obligatoire : titre");
+      const cl = coerce({ fields: { checklist: "json" }, required: [] }, body, true);
+      const r = await q("INSERT INTO modeles_intervention (titre, description, type, priorite, checklist) VALUES ($1,$2,$3,$4,$5) RETURNING id", [titre.slice(0, 160), s(body.description), ["curatif", "preventif", "amelioration"].includes(body.type) ? body.type : "curatif", ["basse", "normale", "haute", "urgente"].includes(body.priorite) ? body.priorite : "normale", cl.vals.length ? cl.vals[0] : null]);
+      await log(ctx, "create", "modeles", r[0].id, titre); return json({ id: r[0].id }, 201);
+    }
+    if (method === "DELETE" && b) { await q("DELETE FROM modeles_intervention WHERE id=$1", [idOf(b)]); return json({ ok: true }); }
+    fail(405, "Méthode non supportée");
+  }
+
   // ---------- Utilisateurs (admin ; formateur : ses apprenants)
   // ---------- Sections (formateur référent unique)
   if (a === "sections") {
     const adm = has(ctx, "users");
     if (!adm && !has(ctx, "apprenants")) fail(403, "Droits insuffisants pour cette action");
     if (method === "GET") {
-      return json(await q(`SELECT s.id, s.nom, s.formateur_id, ${NAME("f")} AS formateur, (SELECT count(*)::int FROM users u WHERE u.role='apprenant' AND u.section=s.nom) AS apprentis
+      return json(await q(`SELECT s.id, s.nom, s.formateur_id, s.taux_horaire::float8 AS taux_horaire, ${NAME("f")} AS formateur, (SELECT count(*)::int FROM users u WHERE u.role='apprenant' AND u.section=s.nom) AS apprentis
         FROM sections s LEFT JOIN users f ON f.id=s.formateur_id ${adm ? "" : `WHERE s.formateur_id=${me.id}`} ORDER BY s.nom`));
     }
     need(ctx, "users");
@@ -641,9 +785,13 @@ async function handle(req, segs, url, inject) {
     }
     const id = idOf(b);
     if (method === "PUT") {
-      const r = await q("UPDATE sections SET formateur_id=$1 WHERE id=$2 RETURNING nom", [fid, id]);
+      const th = body.taux_horaire === undefined || body.taux_horaire === "" || body.taux_horaire === null ? null : Number(String(body.taux_horaire).replace(",", "."));
+      if (th !== null && (!Number.isFinite(th) || th < 0 || th > 1000)) fail(400, "Taux horaire invalide (0 à 1000 €/h)");
+      const r = "formateur_id" in body || !("taux_horaire" in body)
+        ? await q("UPDATE sections SET formateur_id=$1, taux_horaire=CASE WHEN $3::boolean THEN $4::numeric ELSE taux_horaire END WHERE id=$2 RETURNING nom", [fid, id, "taux_horaire" in body, th])
+        : await q("UPDATE sections SET taux_horaire=$1 WHERE id=$2 RETURNING nom", [th, id]);
       if (!r.length) fail(404, "Section introuvable");
-      await log(ctx, "update", "sections", id, `référent : ${fid ?? "aucun"}`);
+      await log(ctx, "update", "sections", id, `référent : ${fid ?? "aucun"}${"taux_horaire" in body ? ` · taux ${th ?? "défaut"}` : ""}`);
       return json({ ok: true });
     }
     if (method === "DELETE") {
@@ -1142,7 +1290,7 @@ async function handle(req, segs, url, inject) {
     }
     if (d.sb && ctx.sb) { cols.push("sandbox_id"); vals.push(ctx.sb); }
     const rows = await q(`INSERT INTO ${d.table} (${cols.join(",")}) VALUES (${vals.map((_, i) => `$${i + 1}`).join(",")}) RETURNING id`, vals);
-    if (a === "interventions") await q("UPDATE interventions SET date_cloture = CASE WHEN statut='terminee' THEN COALESCE(date_cloture, now()) ELSE NULL END WHERE id=$1", [rows[0].id]);
+    if (a === "interventions") { await q(closeFix, [rows[0].id]); await figerTaux(rows[0].id); }
     if (a === "stocks" && Number(gi("quantite")) > 0) {
       const z = body.zone_id ? await resolveZone(rows[0].id, body.zone_id, 1) : await zoneDefaut();
       await q("INSERT INTO stock_niveaux (stock_id, zone_id, quantite) VALUES ($1,$2,$3)", [rows[0].id, z, Number(gi("quantite"))]);
@@ -1157,7 +1305,7 @@ async function handle(req, segs, url, inject) {
     if (!current) fail(404, "Introuvable");
     let only;
     if (!has(ctx, d.write)) {
-      if (a === "interventions" && has(ctx, "iv.own") && current.assigne_id === me.id) only = ["statut", "commentaire_cloture", "duree_heures"];
+      if (a === "interventions" && has(ctx, "iv.own") && current.assigne_id === me.id) only = ["statut", "commentaire_cloture", "duree_heures", "checklist", "cout_externe", "prestataire"];
       else need(ctx, d.write);
     }
     const body = await req.json();
@@ -1171,7 +1319,7 @@ async function handle(req, segs, url, inject) {
     if (["equipements", "stocks", "interventions"].includes(a)) sets.push("updated_at=now()");
     vals.push(id);
     if (cols.length) await q(`UPDATE ${d.table} SET ${sets.join(",")} WHERE id=$${vals.length}`, vals);
-    if (a === "interventions") await q("UPDATE interventions SET date_cloture = CASE WHEN statut='terminee' THEN COALESCE(date_cloture, now()) ELSE NULL END WHERE id=$1", [id]);
+    if (a === "interventions") { await q(closeFix, [id]); await figerTaux(id); }
     if (qtyDelta) await moveStock(ctx, id, body.zone_id, qtyDelta, "Correction de fiche");
     await log(ctx, "update", a, id, cols.join(","));
     return json(await getOne(ctx, a, id));
