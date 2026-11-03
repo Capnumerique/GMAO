@@ -225,3 +225,44 @@ tr[data-act]{cursor:pointer} tr[data-act]:hover td{background:#e1f1fa}
 .bar{position:relative;background:#edf2f5;border-radius:6px;min-width:110px;height:22px}
 .bar i{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,var(--sky),var(--brand));border-radius:6px;display:block}
 .bar span{position:relative;padding-left:.5rem;font-weight:700;font-size:.8rem;line-height:22px;color:#fff;mix-blend-mode:normal;text-shadow:0 0 3px rgba(0,0,0,.5)}
+
+/* ---------- Animations (désactivées si prefers-reduced-motion) ---------- */
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:translateY(-10px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes growx{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes growy{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(227,5,26,.55)}70%{box-shadow:0 0 0 14px rgba(227,5,26,0)}100%{box-shadow:0 0 0 0 rgba(227,5,26,0)}}
+@keyframes drift{0%,100%{transform:translate(0,0) rotate(0)}50%{transform:translate(-22px,14px) rotate(8deg)}}
+@keyframes shine{from{background-position:-200% 0}to{background-position:200% 0}}
+@keyframes wiggle{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}}
+@media(prefers-reduced-motion:no-preference){
+  #view>*{animation:rise .45s cubic-bezier(.2,.7,.2,1) both}
+  #view>*:nth-child(2){animation-delay:.05s}#view>*:nth-child(3){animation-delay:.1s}#view>*:nth-child(4){animation-delay:.15s}#view>*:nth-child(n+5){animation-delay:.2s}
+  .tiles>*,.kpis>*,.grid2>*{animation:rise .5s cubic-bezier(.2,.7,.2,1) both}
+  .tiles>*:nth-child(2),.kpis>*:nth-child(2),.grid2>*:nth-child(2){animation-delay:.07s}
+  .tiles>*:nth-child(3),.kpis>*:nth-child(3),.grid2>*:nth-child(3){animation-delay:.14s}
+  .tiles>*:nth-child(4),.kpis>*:nth-child(4),.grid2>*:nth-child(4){animation-delay:.21s}
+  .kpis>*:nth-child(n+5){animation-delay:.28s}
+  .tile.red{animation:rise .5s both,pulse 2.4s 1s infinite}
+  .tile:hover svg{animation:wiggle .5s}
+  .tile::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 35%,rgba(255,255,255,.22) 50%,transparent 65%);background-size:200% 100%;opacity:0;pointer-events:none}
+  .tile:hover::after{opacity:1;animation:shine .9s}
+  .hero::before{animation:drift 14s ease-in-out infinite}
+  .hero::after{animation:drift 18s ease-in-out infinite reverse}
+  .card{transition:box-shadow .2s,transform .2s}
+  .card:hover{box-shadow:0 8px 22px rgba(1,42,60,.12)}
+  .overlay{animation:fade .18s both}
+  .modal{animation:pop .25s cubic-bezier(.2,.8,.2,1) both}
+  .toast{animation:rise .3s both}
+  nav.side a{transition:background .15s,padding-left .15s,color .15s}
+  nav.side a:hover{padding-left:1rem}
+  nav.side a:hover svg{transform:scale(1.12)} nav.side a svg{transition:transform .15s}
+  .btn{transition:transform .12s,box-shadow .12s,background .15s}
+  .btn:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(1,42,60,.2)} .btn:active{transform:scale(.97)}
+  tbody tr{transition:background .12s} tbody tr[data-act]:hover{background:#eaf6fc}
+  .bar i{transform-origin:left;animation:growx .9s .25s cubic-bezier(.2,.8,.2,1) both}
+  .chart rect{transform-box:fill-box;transform-origin:bottom;animation:growy .7s cubic-bezier(.2,.8,.2,1) both}
+  .chart rect:nth-of-type(3n+1){animation-delay:.1s}.chart rect:nth-of-type(3n+2){animation-delay:.2s}.chart rect:nth-of-type(3n){animation-delay:.3s}
+  .badge{animation:fade .4s both}
+}

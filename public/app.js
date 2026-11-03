@@ -107,7 +107,17 @@ function formModal({ title, fields, values = {}, submit = 'Enregistrer', onSubmi
 }
 
 /* ---------- Composants ---------- */
-const view = (html) => { $('#view').innerHTML = html; };
+const view = (html) => { $('#view').innerHTML = html; countUp(); };
+function countUp() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  document.querySelectorAll('#view .kpi b').forEach((el) => {
+    const m = el.textContent.trim().match(/^(\d+(?:[.,]\d+)?)(.*)$/); if (!m) return;
+    const dec = (m[1].split(/[.,]/)[1] || '').length, sep = m[1].includes(',') ? ',' : '.', n = parseFloat(m[1].replace(',', '.')); if (!n) return;
+    const t0 = performance.now();
+    const step = (t) => { const p = Math.min(1, (t - t0) / 800), v = n * (1 - Math.pow(1 - p, 3)); el.textContent = (dec ? v.toFixed(dec).replace('.', sep) : Math.round(v)) + m[2]; if (p < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  });
+}
 function table(cols, rows, rowAttr) {
   if (!rows.length) return '<div class="tablewrap"><div class="empty">Aucun résultat.</div></div>';
   return `<div class="tablewrap"><table><thead><tr>${cols.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr ${rowAttr ? rowAttr(r) : ''}>${cols.map((c) => `<td>${c.h ? c.h(r) : esc(r[c.k] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
