@@ -452,6 +452,15 @@ r = await call("DELETE", "/api/modeles/" + mdl, null, adm); ck("modèle supprim�
 r = await call("PUT", "/api/parametres", { taux_horaire_defaut: 45 }, adm);
 r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } })); const cjR = await r.json(); ck("cron : bilan mensuel géré sans erreur", cjR.rapport !== undefined, cjR);
 
+// --- v12 : coordonnées des sites + synthèse pour la carte 3D
+r = await call("PUT", "/api/lieux/" + sBeau.id, { nom: sBeau.nom, lat: 49.429, lon: 2.081 }, adm); ck("coordonnées d'un site", r.s === 200 && Number(r.j.lat) === 49.429 && Number(r.j.lon) === 2.081, r.j);
+r = await call("GET", "/api/sites/synthese", null, adm); const sy = r.j;
+const syB = sy.sites && sy.sites.find((x) => x.id === sBeau.id);
+ck("synthèse par site", r.s === 200 && syB && syB.lat === 49.429 && syB.equipements >= 1 && Array.isArray(syB.zones) && Array.isArray(syB.espaces) && syB.categories.length >= 1 && typeof syB.alerte === "boolean", syB);
+ck("synthèse : espaces et ouvertes cohérents", syB.espaces.some((e) => e.id === espS && e.equipements >= 1) && syB.ouvertes >= 0, syB.espaces);
+r = await call("GET", "/api/sites/synthese", null, tec.c); ck("synthèse accessible au technicien", r.s === 200 && Array.isArray(r.j.sites), r.j);
+r = await call("PUT", "/api/lieux/" + sBeau.id, { nom: sBeau.nom, lat: "abc" }, adm); ck("latitude invalide refusée", r.s === 400, r.j);
+
 // divers
 r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demote", r.s === 400, r.j);
 r = await call("POST", "/api/equipements", { nom: "À supprimer", domaine: "batiment" }, adm); r = await call("DELETE", "/api/equipements/" + r.j.id, null, adm); ck("admin delete", r.s === 200);

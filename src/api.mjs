@@ -88,7 +88,7 @@ const RES = {
   lieux: {
     table: "lieux", alias: "l", key: "ref",
     select: `SELECT l.*, p.nom AS parent, (l.parent_id IS NULL) AS est_site`, from: `FROM lieux l LEFT JOIN lieux p ON p.id=l.parent_id`,
-    fields: { nom: "text", domaine: "text", parent_id: "int", notes: "text" }, required: ["nom"],
+    fields: { nom: "text", domaine: "text", parent_id: "int", notes: "text", lat: "num", lon: "num" }, required: ["nom"],
     filters: { domaine: "l.domaine" }, search: ["l.nom"], order: "COALESCE(p.nom, l.nom), (l.parent_id IS NOT NULL), l.nom", write: "ref.w", del: "del", domcol: "l.domaine", domNull: "l.domaine IS NULL",
   },
   categories: {
@@ -612,6 +612,29 @@ async function handle(req, segs, url, inject) {
   }
 
   // ---------- Tableau de bord
+  // ---------- Synthèse par site (carte 3D, page d'un site)
+  if (a === "sites" && b === "synthese" && method === "GET") {
+    const wE = whereOf(ctx, "equipements"), wI = whereOf(ctx, "interventions"), wS = whereOf(ctx, "stocks");
+    const sites = await q("SELECT id, nom, notes, lat::float8 AS lat, lon::float8 AS lon FROM lieux WHERE parent_id IS NULL ORDER BY nom");
+    const lieux = await q("SELECT id, nom, parent_id FROM lieux ORDER BY nom");
+    const eq = await q(`SELECT l.id AS lieu_id, COALESCE(l.parent_id,l.id) AS site_id, c.id AS cat_id, c.nom AS cat, e.domaine, e.statut, count(*)::int AS n FROM equipements e JOIN lieux l ON l.id=e.lieu_id LEFT JOIN categories c ON c.id=e.categorie_id ${wE} GROUP BY 1,2,3,4,5,6`);
+    const iv = await q(`SELECT COALESCE(l.parent_id,l.id) AS site_id, count(*)::int AS ouvertes, count(*) FILTER (WHERE i.priorite='urgente' OR i.date_prevue < current_date)::int AS critiques FROM interventions i JOIN equipements e ON e.id=i.equipement_id JOIN lieux l ON l.id=e.lieu_id ${wI ? wI + " AND" : "WHERE"} i.statut IN ('demandee','planifiee','en_cours') GROUP BY 1`);
+    const zs = await q("SELECT z.id, z.nom, z.description, z.par_defaut, z.lieu_id, COALESCE(pl.id, l.id) AS site_id, l.nom AS lieu FROM zones_stockage z LEFT JOIN lieux l ON l.id=z.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id ORDER BY z.par_defaut DESC, z.nom");
+    const zn = await q(`SELECT n.zone_id, count(*) FILTER (WHERE n.quantite>0)::int AS articles, count(*) FILTER (WHERE n.quantite>0 AND s.seuil_alerte IS NOT NULL AND s.quantite<=s.seuil_alerte)::int AS alertes FROM stock_niveaux n JOIN stocks s ON s.id=n.stock_id ${wS} GROUP BY n.zone_id`);
+    const znm = new Map(zn.map((x) => [x.zone_id, x]));
+    const out = sites.map((st) => {
+      const mine = eq.filter((x) => x.site_id === st.id), ivs = iv.find((x) => x.site_id === st.id) || { ouvertes: 0, critiques: 0 };
+      const cats = new Map(); for (const x of mine) { const k = x.cat_id || 0; const c = cats.get(k) || { id: x.cat_id, nom: x.cat || "Sans catégorie", domaine: x.domaine, n: 0 }; c.n += x.n; cats.set(k, c); }
+      const espaces = lieux.filter((l) => l.parent_id === st.id).map((l) => ({ id: l.id, nom: l.nom, equipements: mine.filter((x) => x.lieu_id === l.id).reduce((t, x) => t + x.n, 0) }));
+      const direct = mine.filter((x) => x.lieu_id === st.id).reduce((t, x) => t + x.n, 0);
+      if (direct) espaces.unshift({ id: st.id, nom: "Directement sur le site", equipements: direct });
+      const zones = zs.filter((z) => z.site_id === st.id).map((z) => ({ ...z, articles: znm.get(z.id)?.articles || 0, alertes: znm.get(z.id)?.alertes || 0 }));
+      const enPanne = mine.filter((x) => x.statut === "en_panne").reduce((t, x) => t + x.n, 0);
+      const stocksAlerte = zones.reduce((t, z) => t + z.alertes, 0);
+      return { id: st.id, nom: st.nom, notes: st.notes, lat: st.lat, lon: st.lon, equipements: mine.reduce((t, x) => t + x.n, 0), ouvertes: ivs.ouvertes, critiques: ivs.critiques, en_panne: enPanne, stocks_alerte: stocksAlerte, alerte: ivs.critiques > 0 || enPanne > 0 || stocksAlerte > 0, zones, espaces, categories: [...cats.values()].sort((x, y) => y.n - x.n) };
+    });
+    return json({ sites: out, zones_libres: zs.filter((z) => !z.site_id).map((z) => ({ id: z.id, nom: z.nom })) });
+  }
   if (a === "dashboard") {
     if (!ctx.sb && has(ctx, "iv.w")) await autoGenerer();
     let E = whereOf(ctx, "equipements"), S = whereOf(ctx, "stocks"), I = whereOf(ctx, "interventions"), P = whereOf(ctx, "plans");

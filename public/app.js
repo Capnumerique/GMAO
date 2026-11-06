@@ -191,8 +191,8 @@ const eqOpts = async () => (await api('equipements')).map((e) => [e.id, `${e.cod
 
 /* ---------- Filtres par vue ---------- */
 const DEFAULTS = {
-  eq: { domaine: '', statut: '', site: '', q: '' },
-  st: { domaine: '', type: '', alerte: '', q: '' },
+  eq: { domaine: '', statut: '', site: '', categorie_id: '', lieu_id: '', q: '' },
+  st: { domaine: '', type: '', alerte: '', zone: '', q: '' },
   iv: { statut: 'ouvertes', type: '', priorite: '', domaine: '', mine: '', q: '' },
   pl: { domaine: '', reglementaire: '', q: '' },
 };
@@ -228,14 +228,14 @@ const pwScreen = () => authScreen('Nouveau mot de passe', 'Pour des raisons de s
 const NAV = [
   ['dashboard', 'Tableau de bord', () => true], ['equipements', 'Équipements', () => true], ['stocks', 'Stocks', () => !can('iv.own') || can('st.w')],
   ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
-  ['statistiques', 'Statistiques', () => can('iv.w') || can('journal')], ['couts', 'Coûts & budgets', () => can('couts')], ['referentiels', 'Sites, zones & catégories', () => !can('iv.own') || can('ref.w')], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
+  ['statistiques', 'Statistiques', () => can('iv.w') || can('journal')], ['couts', 'Coûts & budgets', () => can('couts')], ['sites', 'Sites & zones', () => !can('iv.own') || can('ref.w')], ['referentiels', 'Référentiels', () => !can('iv.own') || can('ref.w'), null, true], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
   ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Projets (bacs à sable)', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
   ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants')], ['journal', 'Journal', () => can('journal')],
 ];
 const isAppPrenti = () => S.user && S.user.role === 'apprenant' && !S.sandbox;
 const allowed = (name) => { const n = NAV.find((x) => x[0] === name); return !!n && n[2](); };
 async function shell() {
-  const nav = NAV.filter((n) => n[2]());
+  const nav = NAV.filter((n) => n[2]() && !n[4]);
   S.pending = 0;
   if (can('valider')) { try { S.pending = (await api('propositions?statut=en_attente')).length; } catch { /* ignore */ } }
   let sbs = [];
@@ -269,13 +269,14 @@ const ICONS = {
   alerte: '<path d="M12 3l10 18H2zM12 10v5M12 18h.01"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
 };
+ICONS.sites = ICONS.referentiels;
 const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.dashboard}</svg>`;
 
 /* ---------- Routeur ---------- */
 let current = 'dashboard';
-const VIEWS = { dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, statistiques: vStats, couts: vCouts, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
+const VIEWS = { sites: vSites, site: vSite, dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, statistiques: vStats, couts: vCouts, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
 async function render() {
-  document.querySelectorAll('nav.side a').forEach((a) => a.classList.toggle('on', a.dataset.nav === current));
+  document.querySelectorAll('nav.side a').forEach((a) => a.classList.toggle('on', a.dataset.nav === (current === 'site' || current === 'referentiels' ? 'sites' : current)));
   const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
   try { await VIEWS[current](); }
   catch (e) { if (e.status === 401) return boot(); view(`<div class="err">${esc(e.message)}</div>`); }
@@ -287,6 +288,8 @@ async function openByCode(code) {
 }
 function onHash() {
   const raw = location.hash.replace(/^#\//, '') || 'dashboard';
+  const sm = raw.match(/^site\/(\d+)$/);
+  if (sm && allowed('sites')) { current = 'site'; S.siteId = sm[1]; render(); return; }
   const deep = raw.match(/^e\/(.+)$/);
   if (deep) { current = 'equipements'; render().then(() => openByCode(decodeURIComponent(deep[1]))); return; }
   const [name, query] = raw.split('?');
@@ -696,6 +699,86 @@ function budForm(d) {
     onSubmit: async (v) => { await api('budgets', 'PUT', v); closeModal(); toast('Budget enregistré'); render(); } });
 }
 
+/* ---------- Carte 3D des sites ---------- */
+const ZCOL = ['#015B7D', '#0EA3DD', '#F2A900', '#E3051A', '#6B4FBB', '#2E9E6B'];
+const MAP_SAT = [[-52, 12, 34, 0.55], [60, -10, 30, 0.42], [8, 60, 28, 0.36], [66, 48, 22, 0.3]];
+const MAP_REG = ['M60 50 L420 40 L470 130 L430 230 L300 250 L120 235 L70 150 Z', 'M440 40 L740 70 L760 180 L700 240 L560 250 L440 235 L470 130 Z', 'M70 262 L300 262 L440 248 L700 254 L690 420 L600 520 L430 535 L250 520 L90 480 L50 370 Z'];
+const mapPos = (s, i) => (s.lat !== null && s.lat !== undefined && s.lon !== null && s.lon !== undefined
+  ? [Math.min(740, Math.max(70, Math.round(237 + (s.lon - 2.296) * 466))), Math.min(500, Math.max(70, Math.round(124 + (49.894 - s.lat) * 516)))]
+  : [100 + (i % 6) * 120, 515]);
+function mapForest(pts) {
+  let s = 7; const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+  const ell = [[260, 150, 170, 80], [590, 150, 140, 75], [380, 395, 270, 120]]; const d = ['', '', ''];
+  for (let n = 0; n < 150; n++) {
+    const e = ell[Math.floor(rnd() * 3)], a = rnd() * 6.283, r = Math.sqrt(rnd());
+    const x = Math.round(e[0] + Math.cos(a) * e[2] * r), y = Math.round(e[1] + Math.sin(a) * e[3] * r);
+    if (pts.some((p) => Math.hypot(p[0] - x, p[1] - y) < 70)) continue;
+    d[n % 3] += `M${x} ${y}h0`;
+  }
+  return d;
+}
+const mapCam = (p) => (p ? `transform:scale(1.2) translate(${400 - p[0]}px,${280 - p[1]}px)` : 'transform:scale(1) translate(0,0)');
+const siteStat = (s) => (s.alerte ? 'alerte' : 'ok');
+function mapPanel(s) {
+  if (!s) return '<div class="mpanel empty">Cliquez sur un site de la carte pour afficher ses zones et ses catégories.</div>';
+  const zl = s.zones.length ? s.zones.slice(0, 8).map((z) => `<a class="mz" href="#/site/${s.id}"><span></span>${esc(z.nom)}${z.alertes ? `<em>${z.alertes} ⚠</em>` : ''}</a>`).join('') : '<div class="mnote">Aucune zone créée sur ce site pour l’instant.</div>';
+  const cl = s.categories.length ? s.categories.slice(0, 8).map((c) => `<span class="chip ${c.domaine === 'batiment' ? 'bat' : 'ped'}">${esc(c.nom)} · ${c.n}</span>`).join('') : '<span class="small">Aucun équipement.</span>';
+  return `<div class="mpanel"><div class="mph"><b>${esc(s.nom)}</b><span class="chip ped">Site</span></div>
+    <div class="mstats"><div class="ms a"><b>${s.equipements}</b><span>équipements</span></div><div class="ms b"><b>${s.ouvertes}</b><span>en cours</span></div><div class="ms c"><b>${s.zones.length}</b><span>zones de stock</span></div></div>
+    <h4>Zones de stockage</h4><div class="mzl">${zl}</div><h4>Catégories présentes</h4><div class="chips">${cl}</div>
+    <a class="cta" href="#/site/${s.id}">Ouvrir le site <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a></div>`;
+}
+function map3d(list, sel) {
+  const pts = list.map(mapPos); const fo = mapForest(pts);
+  const layers = Array.from({ length: 9 }, (_, i) => `<div class="mly" style="transform:translateZ(${-i * 2}px);color:${i === 0 ? '#1b6d92' : `hsl(200 62% ${Math.max(14, 30 - i * 2)}%)`}"><svg width="800" height="560" viewBox="0 0 800 560" aria-hidden="true">${MAP_REG.map((d) => `<path fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round" d="${d}"/>`).join('')}</svg></div>`).join('');
+  const sites = list.map((s, i) => {
+    const [x, y] = pts[i]; const gh = Math.round(Math.min(150, 34 + s.equipements * 0.7));
+    const cub = (cx, cy, w, f, main) => `<div class="cub${main ? ' main' : ''}" style="left:${cx - w / 2}px;top:${cy - w / 2}px;width:${w}px;height:${w}px;--f:${f}"><i class="t"></i><i class="f"></i><i class="r"></i></div>`;
+    const sat = MAP_SAT.slice(0, Math.min(4, 2 + (s.zones.length ? 1 : 0) + (s.equipements > 50 ? 1 : 0))).map(([dx, dy, w, f]) => cub(x + dx, y + dy, w, f, false)).join('');
+    return `<div class="msite ${siteStat(s)}${String(s.id) === String(sel) ? ' on' : ''}" data-site="${s.id}" style="--gh:${gh}px">
+      <div class="ring" style="left:${x - 23}px;top:${y - 23}px"><i></i><i class="b"></i><u></u></div>${cub(x, y, 46, 1, true)}${sat}
+      <div class="mtagw" style="left:${x}px;top:${y}px"><i class="mline"></i><button type="button" class="mtag" data-act="map-pick" data-id="${s.id}" aria-label="Sélectionner ${esc(s.nom)}" aria-pressed="${String(s.id) === String(sel)}"><b>${esc(s.nom)}</b><span>${s.equipements} équipements · ${s.ouvertes} en cours</span></button></div></div>`;
+  }).join('');
+  const cur = list.findIndex((s) => String(s.id) === String(sel));
+  return `<div class="stage3d" style="--tilt:58deg;--rx:0deg;--rz:0deg">
+    <div class="plane"><div class="world" data-world style="${mapCam(cur >= 0 ? pts[cur] : null)}">
+      <div class="mglow"></div><div class="mgrid"></div>${layers}
+      <svg class="mtop" width="800" height="560" viewBox="0 0 800 560" aria-hidden="true"><defs><linearGradient id="rg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#46b0d6"/><stop offset="1" stop-color="#1f7ea6"/></linearGradient><linearGradient id="rg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#57c0e4"/><stop offset="1" stop-color="#2688b0"/></linearGradient></defs>
+        <path d="${MAP_REG[0]}" fill="url(#rg1)" stroke="#bfeaf8" stroke-width="2.5" stroke-linejoin="round"/><path d="${MAP_REG[1]}" fill="url(#rg1)" stroke="#bfeaf8" stroke-width="2.5" stroke-linejoin="round"/><path d="${MAP_REG[2]}" fill="url(#rg2)" stroke="#bfeaf8" stroke-width="2.5" stroke-linejoin="round"/>
+        <g fill="none" stroke-linecap="round" stroke-linejoin="round"><path class="river" d="M745 120 C650 190 560 300 484 392 C440 450 400 500 385 540" stroke="#a9e6ff" stroke-width="6" opacity=".85"/><path class="river" d="M705 152 C560 118 400 150 237 124 C150 108 90 95 45 105" stroke="#a9e6ff" stroke-width="5" opacity=".8"/>
+        <path d="${fo[0]}" stroke="#1d7d69" stroke-width="9" opacity=".55"/><path d="${fo[1]}" stroke="#2a9a7e" stroke-width="6" opacity=".7"/><path d="${fo[2]}" stroke="#7fe0b8" stroke-width="3" opacity=".8"/></g>
+        <g font-family="Chakra Petch, sans-serif" font-weight="700" font-size="34" fill="#fff" opacity=".22" letter-spacing="10"><text x="130" y="105">SOMME</text><text x="520" y="150">AISNE</text><text x="290" y="465">OISE</text></g></svg>
+      ${sites}</div></div>
+    <div class="compass" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 4 L26 22 L20 18 L14 22 Z" fill="#F2A900"/><path d="M20 36 L14 22 L20 26 L26 22 Z" fill="#fff" opacity=".6"/></svg><em>N</em></div>
+    <div class="maplegend"><span>Hauteur des bâtiments = nombre d’équipements</span><span><i class="dot"></i>alerte en cours</span><span class="hint">Survolez pour incliner · cliquez un site pour zoomer</span></div></div>`;
+}
+async function vSites() {
+  const d = await api('sites/synthese'); S.syn = d.sites;
+  if (S.mapSel === undefined || (S.mapSel && !d.sites.some((x) => String(x.id) === String(S.mapSel)))) S.mapSel = d.sites.slice().sort((a, b) => b.equipements - a.equipements)[0]?.id ?? null;
+  const simple = store.get('marcel_map2d') === '1';
+  const cur = d.sites.find((x) => String(x.id) === String(S.mapSel));
+  const rows = d.sites.map((s) => `<button type="button" class="srow${String(s.id) === String(S.mapSel) ? ' on' : ''}" data-act="map-pick" data-id="${s.id}" aria-pressed="${String(s.id) === String(S.mapSel)}"><span><i class="sd ${siteStat(s)}"></i>${esc(s.nom)}</span><small>${s.equipements} équip.</small></button>`).join('');
+  const free = d.zones_libres.length && can('ref.w') ? `<div class="card" style="margin-top:1rem"><b>${d.zones_libres.length} zone(s) de stockage non rattachée(s) à un site</b> : ${d.zones_libres.map((z) => esc(z.nom)).join(', ')}. <a href="#/referentiels">Les rattacher</a></div>` : '';
+  const cards = d.sites.map((s, i) => `<a class="scard ${siteStat(s)}" href="#/site/${s.id}" style="--c:${ZCOL[i % 6]}"><b>${esc(s.nom)}</b><div><span><strong>${s.equipements}</strong> équipements</span><span><strong>${s.ouvertes}</strong> en cours</span><span><strong>${s.zones.length}</strong> zones</span></div>${s.alerte ? '<em>Alerte en cours</em>' : '<em class="ok">RAS</em>'}</a>`).join('');
+  view(`<div class="pagehead"><h1>Nos sites</h1><button class="btn sec" data-act="map-mode">${simple ? 'Carte 3D' : 'Vue simple'}</button>${can('ref.w') ? '<button class="btn" data-act="ref-new" data-t="lieux">+ Site</button><a class="btn sec" href="#/referentiels" style="text-decoration:none">Gérer les référentiels</a>' : ''}</div>
+   ${!d.sites.length ? '<div class="empty card">Aucun site pour l’instant.</div>' : simple ? `<div class="scards">${cards}</div>` : `<div class="mapwrap"><div class="mside"><p>Choisissez un site sur la carte ou dans la liste pour accéder à ses espaces, ses zones de stockage et ses catégories.</p>${rows}</div>${map3d(d.sites, S.mapSel)}<div class="mpanelwrap" data-mpanel>${mapPanel(cur)}</div></div>`}${free}`);
+}
+async function vSite() {
+  const d = await api('sites/synthese'); const s = d.sites.find((x) => String(x.id) === String(S.siteId));
+  if (!s) { view('<div class="err">Site introuvable ou hors de votre périmètre. <a href="#/sites">Retour à la carte</a></div>'); return; }
+  const max = Math.max(1, ...s.categories.map((c) => c.n));
+  const zones = s.zones.map((z, i) => `<a class="zc" href="#/stocks?zone=${z.id}"><i style="background:${ZCOL[i % 6]}"></i><div><div class="zh"><span style="background:${ZCOL[i % 6]}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.stocks}</svg></span><b>${esc(z.nom)}</b></div><div class="zf"><span>${z.articles} article(s)</span><span class="${z.alertes ? 'bad' : 'good'}">${z.alertes ? z.alertes + ' sous le seuil' : 'OK'}</span></div></div></a>`).join('');
+  const cats = s.categories.map((c, i) => `<a class="crow" data-dom="${c.domaine}" href="#/equipements?site=${s.id}${c.id ? '&categorie_id=' + c.id : ''}"><span class="cn">${esc(c.nom)}</span><span class="cb"><i style="width:${Math.round((c.n / max) * 100)}%;background:${ZCOL[i % 6]}"></i></span><b>${c.n}</b></a>`).join('');
+  const esp = s.espaces.map((e, i) => `<a class="erow" href="#/equipements?lieu_id=${e.id}"><i style="background:${ZCOL[(i + 1) % 6]}"></i><span>${esc(e.nom)}</span><small>${e.equipements} éq.</small></a>`).join('');
+  view(`<section class="sitehero"><div class="shtop"><a class="back" href="#/sites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>Carte des sites</a>${can('ref.w') ? `<button class="btn ghost sm" data-act="ref-edit" data-t="lieux" data-id="${s.id}">Modifier le site</button>` : ''}</div>
+    <div class="shbody"><div><small>Site</small><h1>${esc(s.nom)}</h1><p>Zones de stockage, espaces et catégories d’équipements du site.${s.notes ? ' ' + esc(s.notes) : ''}</p></div>
+    <div class="shstats"><a class="a" href="#/equipements?site=${s.id}"><b data-count="${s.equipements}">${s.equipements}</b><span>équipements</span></a><a class="b" href="#/interventions"><b data-count="${s.ouvertes}">${s.ouvertes}</b><span>interventions en cours</span></a><a class="c" href="#/site/${s.id}"><b data-count="${s.zones.length}">${s.zones.length}</b><span>zones de stockage</span></a><a class="d ${s.stocks_alerte ? '' : 'calm'}" href="#/stocks?alerte=1"><b data-count="${s.stocks_alerte}">${s.stocks_alerte}</b><span>stocks sous le seuil</span></a></div></div></section>
+   <div class="sheet card"><div class="sh2"><h2>Zones de stockage</h2><span class="small">Cliquer une zone ouvre ses articles</span>${can('ref.w') ? `<button class="btn sm" data-act="ref-new" data-t="zones" data-site="${s.id}">+ Zone</button>` : ''}</div>
+    ${zones ? `<div class="zgrid">${zones}</div>` : '<div class="empty">Aucune zone de stockage sur ce site.</div>'}</div>
+   <div class="twocol"><div class="card"><div class="sh2"><h2>Catégories d’équipements</h2><div class="seg" data-catdom><button class="on" data-act="cat-dom" data-d="">Toutes</button><button data-act="cat-dom" data-d="pedagogique">Pédagogique</button><button data-act="cat-dom" data-d="batiment">Bâtiment</button></div></div>${cats ? `<div class="crows">${cats}</div>` : '<div class="empty">Aucun équipement sur ce site.</div>'}</div>
+   <div class="card dark"><div class="sh2"><h2>Espaces du site</h2>${can('ref.w') ? `<button class="btn sm" data-act="ref-new" data-t="lieux" data-parent="${s.id}">+ Espace</button>` : ''}</div>${esp ? `<div class="erows">${esp}</div>` : '<p class="small" style="color:#cfe4ee">Aucun espace (atelier, plateforme…) créé pour ce site.</p>'}</div></div>`);
+}
+
 /* ---------- Référentiels ---------- */
 async function vReferentiels() {
   await loadRefs(); S.zonesAll = await api('zones').catch(() => []);
@@ -710,15 +793,16 @@ async function vReferentiels() {
    <div><div class="pagehead"><h2 style="flex:1;margin:0">Sites & espaces</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="lieux">+ Site / espace</button>' : ''}</div>${table(lc, S.lieux)}</div>
    <div><div class="pagehead"><h2 style="flex:1;margin:0">Catégories</h2>${can('ref.w') ? '<button class="btn sm" data-act="ref-new" data-t="categories">+ Catégorie</button>' : ''}</div>${table(cc, S.cats)}</div></div>`);
 }
-function refForm(t, id) {
+function refForm(t, id, preset = {}) {
   const cur = id ? (t === 'lieux' ? S.lieux : t === 'zones' ? S.zonesAll : S.cats).find((x) => x.id === Number(id)) || {} : {};
   const fields = t === 'zones'
     ? [{ k: 'nom', label: 'Nom (ex. Magasin maintenance Beauvais)', req: true, full: true }, { k: 'lieu_id', label: 'Rattachée à un site / espace', type: 'select', options: S.lieux.map((l) => [l.id, l.parent_id ? `${l.parent} › ${l.nom}` : l.nom]), full: true }, { k: 'description', label: 'Description', type: 'textarea', full: true }]
     : t === 'lieux'
     ? [{ k: 'nom', label: 'Nom', req: true }, { k: 'parent_id', label: 'Site de rattachement', type: 'select', options: siteOpts().filter(([v]) => String(v) !== String(id)), hint: 'Vide = c’est un site (Beauvais, Amiens…). Renseigné = c’est un espace de ce site.' },
+      { k: 'lat', label: 'Latitude (sites seulement, ex. 49.429)', type: 'number' }, { k: 'lon', label: 'Longitude (sites seulement, ex. 2.081)', type: 'number', hint: 'Sert à placer le site sur la carte 3D. Coordonnées lisibles sur un plan en ligne (clic droit sur le lieu).' },
       { k: 'notes', label: 'Notes', type: 'textarea', full: true }]
     : [{ k: 'nom', label: 'Nom', req: true }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) }];
-  formModal({ title: (id ? 'Modifier ' : 'Ajouter ') + (t === 'lieux' ? 'un site / espace' : t === 'zones' ? 'une zone de stockage' : 'une catégorie'), fields, values: cur,
+  formModal({ title: (id ? 'Modifier ' : 'Ajouter ') + (t === 'lieux' ? 'un site / espace' : t === 'zones' ? 'une zone de stockage' : 'une catégorie'), fields, values: { ...cur, ...preset },
     onSubmit: async (d) => { if (id) await api(`${t}/${id}`, 'PUT', d); else await api(t, 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 
@@ -967,7 +1051,20 @@ const A = {
   'pl-del': async (d) => { if (askDel('ce plan')) { await api('plans/' + d.id, 'DELETE'); render(); } },
   'pl-gen': async (d) => { const r = await api(`plans/${d.id}/generer`, 'POST'); toast(`Intervention #${r.intervention_id} créée`); render(); },
   'pl-gen-all': async () => { const r = await api('plans/generer-dus', 'POST'); toast(`${r.generees} intervention(s) générée(s)`); render(); },
-  'ref-new': (d) => refForm(d.t), 'ref-edit': (d) => refForm(d.t, d.id),
+  'ref-new': (d) => refForm(d.t, null, d.site ? { lieu_id: d.site } : d.parent ? { parent_id: d.parent } : {}), 'ref-edit': (d) => refForm(d.t, d.id),
+  'map-mode': () => { store.set('marcel_map2d', store.get('marcel_map2d') === '1' ? '0' : '1'); render(); },
+  'map-pick': (d) => {
+    const list = S.syn || []; const i = list.findIndex((x) => String(x.id) === String(d.id)); if (i < 0) return;
+    S.mapSel = list[i].id;
+    document.querySelectorAll('.msite').forEach((g) => { const on = g.dataset.site === String(d.id); g.classList.toggle('on', on); const b = g.querySelector('.mtag'); if (b) b.setAttribute('aria-pressed', on); });
+    document.querySelectorAll('.srow').forEach((r) => { const on = r.dataset.id === String(d.id); r.classList.toggle('on', on); r.setAttribute('aria-pressed', on); });
+    const w = $('[data-world]'); if (w) w.style.cssText = mapCam(mapPos(list[i], i));
+    const p = $('[data-mpanel]'); if (p) p.innerHTML = mapPanel(list[i]);
+  },
+  'cat-dom': (d, el) => {
+    el.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === el));
+    document.querySelectorAll('.crow').forEach((r) => { r.hidden = !!d.d && r.dataset.dom !== d.d; });
+  },
   'ref-del': async (d) => { if (askDel('cet élément')) { await api(`${d.t}/${d.id}`, 'DELETE'); render(); } },
   'sec-new': () => secForm(), 'sec-edit': (d) => secForm(d.id), 'sec-del': async (d) => { if (confirm('Supprimer cette section ?')) { await api('sections/' + d.id, 'DELETE'); toast('Section supprimée'); render(); } },
   'us-new': () => usForm(), 'us-edit': (d) => usForm(d.id),
@@ -1007,6 +1104,14 @@ document.addEventListener('click', async (e) => {
   try { await fn(el.dataset, el); } catch (err) { toast(err.message); if (err.status === 401) boot(); }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+let tiltT = 0;
+document.addEventListener('mousemove', (e) => {
+  const st = e.target.closest && e.target.closest('.stage3d'); if (!st) return;
+  const t = Date.now(); if (t - tiltT < 50) return; tiltT = t;
+  const r = st.getBoundingClientRect();
+  st.style.setProperty('--rx', ((e.clientY - r.top) / r.height - 0.5) * -7 + 'deg'); st.style.setProperty('--rz', ((e.clientX - r.left) / r.width - 0.5) * 12 + 'deg');
+});
+document.addEventListener('mouseout', (e) => { const st = e.target.closest && e.target.closest('.stage3d'); if (st && !st.contains(e.relatedTarget)) { st.style.setProperty('--rx', '0deg'); st.style.setProperty('--rz', '0deg'); } });
 function applyFilter(el) {
   const [v, k] = el.dataset.filter.split('.');
   let val = el.value;
