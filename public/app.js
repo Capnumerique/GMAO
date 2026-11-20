@@ -280,6 +280,7 @@ async function render() {
   const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
   try { await VIEWS[current](); }
   catch (e) { if (e.status === 401) return boot(); view(`<div class="err">${esc(e.message)}</div>`); }
+  mapFit();
   if (focusId) { const el = $(`[data-filter="${focusId}"]`); if (el) { el.focus(); if (el.setSelectionRange && el.type === 'search') { const n = el.value.length; try { el.setSelectionRange(n, n); } catch { /* ignore */ } } } }
 }
 async function openByCode(code) {
@@ -717,7 +718,7 @@ function mapForest(pts) {
   }
   return d;
 }
-const mapCam = (p) => (p ? `transform:scale(1.2) translate(${400 - p[0]}px,${280 - p[1]}px)` : 'transform:scale(1) translate(0,0)');
+const mapCam = (p) => (p ? `transform:scale(1.1) translate(${Math.round((400 - p[0]) * 0.55)}px,${Math.round((280 - p[1]) * 0.55)}px)` : 'transform:scale(1) translate(0,0)');
 const siteStat = (s) => (s.alerte ? 'alerte' : 'ok');
 function mapPanel(s) {
   if (!s) return '<div class="mpanel empty">Cliquez sur un site de la carte pour afficher ses zones et ses catégories.</div>';
@@ -1104,6 +1105,12 @@ document.addEventListener('click', async (e) => {
   try { await fn(el.dataset, el); } catch (err) { toast(err.message); if (err.status === 401) boot(); }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+function mapFit() {
+  const st = document.querySelector('.stage3d'); if (!st) return;
+  const w = st.clientWidth, h = st.clientHeight; if (!w || !h) return;
+  st.style.setProperty('--fit', Math.max(0.45, Math.min(1.05, w / 1000, h / 560)).toFixed(3));
+}
+window.addEventListener('resize', mapFit);
 let tiltT = 0;
 document.addEventListener('mousemove', (e) => {
   const st = e.target.closest && e.target.closest('.stage3d'); if (!st) return;
