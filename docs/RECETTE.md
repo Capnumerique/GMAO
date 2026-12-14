@@ -74,6 +74,11 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] `apprenant-prod` : ses modifications deviennent des propositions ; le formateur les valide ou les refuse.
 - [ ] Réinitialiser le bac à sable.
 
+**Échéances réglementaires et fiabilité** (compte `pilote` ou `admin`)
+- [ ] Tableau de bord : quatre indicateurs « Contrôles réglementaires » (en retard, moins de 7 j, moins de 15 j, moins de 30 j). Le retard compte les plans échus **et** les interventions réglementaires non clôturées dont la date prévue est passée.
+- [ ] Récapitulatif e-mail : un bloc par palier (rouge « en retard » et « 7 jours », orange « 15 jours », bleu « 30 jours »), avec « J-n » ou « n j de retard ».
+- [ ] Statistiques : « Disponibilité du parc » et « MTBF » en tête ; colonnes Dispo. et MTBF dans le tableau par site et dans « Équipements les plus en panne ». Une panne non clôturée fait baisser la disponibilité à mesure que le temps passe.
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.

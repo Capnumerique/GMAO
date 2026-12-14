@@ -553,7 +553,14 @@ async function construireDigest(u, appUrl) {
     add("Relance : plans préventifs dépassés de plus de 7 jours", pdep.map((p) => `${p.titre} — ${p.code} ${p.enom} (échéance ${fmtD(p.prochaine_date)}, ${p.jours} j)`), "#F2A900");
     const stk = await q(`SELECT s.designation, s.reference, s.quantite, s.unite, s.seuil_alerte FROM stocks s WHERE s.sandbox_id IS NULL AND s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte ${permS} ORDER BY s.designation LIMIT 20`);
     const reg = await q(`SELECT p.titre, p.prochaine_date, (p.prochaine_date - current_date)::int AS jours, p.organisme, e.code, e.nom AS enom FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.reglementaire AND p.prochaine_date <= current_date + 30 ${perim} ORDER BY p.prochaine_date LIMIT 20`);
-    add("Contrôles réglementaires à échéance (30 jours)", reg.map((x) => `${String(x.prochaine_date).slice(0, 10) < new Date().toISOString().slice(0, 10) ? "⚠ En retard · " : ""}${x.titre}${x.organisme ? " (" + x.organisme + ")" : ""} — ${x.code} ${x.enom} (échéance ${fmtD(x.prochaine_date)}${[30, 15, 7, 3, 1, 0].includes(x.jours) ? " · J-" + x.jours : ""})`), "#E3051A");
+    // Paliers d'urgence : en retard, 7 jours, 15 jours, 30 jours. Chaque palier est un bloc distinct pour que le plus urgent saute aux yeux.
+    const ligReg = (x) => `${x.titre}${x.organisme ? " (" + x.organisme + ")" : ""} — ${x.code} ${x.enom} (échéance ${fmtD(x.prochaine_date)}${x.jours < 0 ? ", " + -x.jours + " j de retard" : ", J-" + x.jours})`;
+    // Un plan réglementaire échu génère aussitôt son intervention : le retard se lit donc aussi sur les interventions encore ouvertes.
+    const regI = await q(`SELECT i.titre, i.date_prevue, (current_date - i.date_prevue)::int AS jours, p.organisme, e.code, e.nom AS enom FROM interventions i JOIN plans_preventifs p ON p.id=i.plan_id JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND p.reglementaire AND i.statut IN ('demandee','planifiee','en_cours') AND i.date_prevue < current_date ${perim} ORDER BY i.date_prevue LIMIT 20`);
+    add("⚠ Contrôles réglementaires EN RETARD", [...regI.map((x) => `${x.titre}${x.organisme ? " (" + x.organisme + ")" : ""} — ${x.code} ${x.enom} (prévu le ${fmtD(x.date_prevue)}, ${x.jours} j de retard, intervention non clôturée)`), ...reg.filter((x) => x.jours < 0).map(ligReg)], "#E3051A");
+    add("Contrôles réglementaires à moins de 7 jours", reg.filter((x) => x.jours >= 0 && x.jours <= 7).map(ligReg), "#E3051A");
+    add("Contrôles réglementaires à moins de 15 jours", reg.filter((x) => x.jours > 7 && x.jours <= 15).map(ligReg), "#F2A900");
+    add("Contrôles réglementaires à moins de 30 jours", reg.filter((x) => x.jours > 15).map(ligReg), "#015B7D");
     const gar = await q(`SELECT e.code, e.nom AS enom, e.fin_garantie FROM equipements e WHERE e.sandbox_id IS NULL AND e.fin_garantie BETWEEN current_date AND current_date + 60 ${perim} ORDER BY e.fin_garantie LIMIT 20`);
     add("Garanties qui se terminent (60 jours)", gar.map((x) => `${x.code} ${x.enom} — fin de garantie le ${fmtD(x.fin_garantie)} : faites constater les défauts avant cette date`), "#F2A900");
     add("Stocks sous le seuil d'alerte", stk.map((x) => `${x.designation} (${x.reference}) : ${Number(x.quantite)} ${x.unite} pour un seuil de ${Number(x.seuil_alerte)}`), "#014560");
@@ -841,6 +848,10 @@ async function handle(req, segs, url, inject) {
       (SELECT round(avg(i.duree_heures)::numeric,1) ${fromI} ${andI("i.statut='terminee' AND i.duree_heures IS NOT NULL AND i.date_cloture > now() - interval '90 days'")}) AS duree_moyenne,
       (SELECT count(*)::int FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")}) AS stocks_alerte,
       (SELECT count(*)::int ${RES.plans.from} ${andP(`p.actif AND ${DU}`)}) AS preventif_du,
+      ((SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date < current_date")}) + (SELECT count(*)::int FROM interventions i JOIN plans_preventifs rp ON rp.id=i.plan_id LEFT JOIN equipements e ON e.id=i.equipement_id ${andI("rp.reglementaire AND i.statut IN ('demandee','planifiee','en_cours') AND i.date_prevue < current_date")})) AS reg_retard,
+      (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date BETWEEN current_date AND current_date + 7")}) AS reg_j7,
+      (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date BETWEEN current_date + 8 AND current_date + 15")}) AS reg_j15,
+      (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date BETWEEN current_date + 16 AND current_date + 30")}) AS reg_j30,
       (SELECT count(*)::int FROM equipements e ${andE("e.fin_garantie BETWEEN current_date AND current_date + 60")}) AS garanties_echeance,
       (SELECT count(*)::int FROM contrats ct WHERE ct.actif AND ct.date_fin IS NOT NULL AND ct.date_fin <= current_date + 60${ctPerim}) AS contrats_echeance,
       (SELECT count(*)::int FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id JOIN contrats ct ON ct.id=e.contrat_id ${andI("ct.actif AND ct.sla_delai_h IS NOT NULL AND i.type='curatif' AND i.statut IN ('demandee','planifiee','en_cours') AND now() > i.date_demande + (ct.sla_delai_h::float8 * interval '1 hour')")}) AS sla_depasses,
@@ -887,17 +898,34 @@ async function handle(req, segs, url, inject) {
         FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "i.date_demande >= date_trunc('month', now()) - interval '11 months'", cSite)} GROUP BY 1 ORDER BY 1`),
       q(cost()),
     ]);
+    // Disponibilité et MTBF : temps d'arrêt = durée des interventions curatives (de la demande à la clôture, ou à maintenant), bornée à la période
+    // d'observation de chaque équipement (depuis sa mise en service si elle est dans la période). Les équipements hors service sont exclus.
+    const fiab = await q(`SELECT e.id, ${SID} AS site_id,
+        (EXTRACT(epoch FROM (now() - e.debut))/3600)::float8 AS obs_h,
+        COALESCE(sum(EXTRACT(epoch FROM (LEAST(COALESCE(i.date_cloture, now()), now()) - GREATEST(i.date_demande, e.debut)))/3600) FILTER (WHERE i.id IS NOT NULL), 0)::float8 AS arret_h,
+        count(i.id) FILTER (WHERE i.date_demande >= e.debut)::int AS pannes
+      FROM (SELECT e0.*, GREATEST(now() - interval '${N(jours)} days', COALESCE(e0.date_mise_service::timestamptz, now() - interval '${N(jours)} days')) AS debut FROM equipements e0) e ${J}
+      LEFT JOIN interventions i ON i.equipement_id=e.id AND i.type='curatif' AND i.statut<>'annulee' AND i.sandbox_id IS NOT DISTINCT FROM e.sandbox_id AND COALESCE(i.date_cloture, now()) > e.debut
+      ${wrap(E, "e.statut<>'hors_service'", "e.debut < now() - interval '1 hour'", cSite)} GROUP BY e.id, e.debut, l.id, pl.id, l.nom, pl.nom`);
+    const agr = (rows) => {
+      const obs = rows.reduce((t, r) => t + r.obs_h, 0), arret = rows.reduce((t, r) => t + Math.min(r.arret_h, r.obs_h), 0), pannes = rows.reduce((t, r) => t + r.pannes, 0);
+      return { dispo: obs ? Math.round((1 - arret / obs) * 1000) / 10 : null, mtbf: pannes ? Math.round(((obs - arret) / pannes) * 10) / 10 : null, arret_h: Math.round(arret * 10) / 10 };
+    };
+    const fiabEq = new Map(fiab.map((r) => [r.id, agr([r])]));
+    const fiabSite = new Map(); for (const r of fiab) { if (!fiabSite.has(r.site_id)) fiabSite.set(r.site_id, []); fiabSite.get(r.site_id).push(r); }
     const map = new Map();
     for (const r of eqs) map.set(r.site_id, { site_id: r.site_id, site: r.site, equipements: r.equipements, en_panne: r.en_panne, ouvertes: 0, en_retard: 0, pannes: 0, preventives: 0, terminees: 0, mttr: null, cout: 0 });
     for (const r of ivs) { const o = map.get(r.site_id) || { site_id: r.site_id, site: r.site, equipements: 0, en_panne: 0 }; map.set(r.site_id, Object.assign({ cout: 0 }, o, { ouvertes: r.ouvertes, en_retard: r.en_retard, pannes: r.pannes, preventives: r.preventives, terminees: r.terminees, mttr: r.mttr })); }
     for (const r of coutSite) { const o = map.get(r.site_id); if (o) o.cout = r.cout; }
     const mois = []; const base = new Date(); base.setDate(1);
     for (let k = 11; k >= 0; k--) { const d = new Date(base.getFullYear(), base.getMonth() - k, 1); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; mois.push(mensuel.find((m) => m.mois === key) || { mois: key, curatif: 0, preventif: 0, amelioration: 0 }); }
+    for (const o of map.values()) Object.assign(o, fiabSite.has(o.site_id) ? agr(fiabSite.get(o.site_id)) : { dispo: null, mtbf: null, arret_h: 0 });
+    for (const t of top) Object.assign(t, fiabEq.get(t.id) || { dispo: null, mtbf: null, arret_h: 0 });
     const sites = [...map.values()].sort((x, y) => String(x.site).localeCompare(String(y.site), "fr"));
     const tot = sites.reduce((t, r) => ({ pannes: t.pannes + (r.pannes || 0), preventives: t.preventives + (r.preventives || 0) }), { pannes: 0, preventives: 0 });
     const mt = sites.filter((r) => r.mttr !== null && r.terminees);
     const mttr = mt.length ? Math.round((mt.reduce((x, r) => x + r.mttr * r.terminees, 0) / mt.reduce((x, r) => x + r.terminees, 0)) * 10) / 10 : null;
-    return json({ jours, site: siteId, synthese: { pannes: tot.pannes, preventives: tot.preventives, part_preventif: tot.pannes + tot.preventives ? Math.round((tot.preventives / (tot.pannes + tot.preventives)) * 100) : null, mttr, cout: total[0].cout, lignes_sans_prix: total[0].sans_prix }, sites, equipements: top, mensuel: mois });
+    return json({ jours, site: siteId, synthese: { pannes: tot.pannes, preventives: tot.preventives, part_preventif: tot.pannes + tot.preventives ? Math.round((tot.preventives / (tot.pannes + tot.preventives)) * 100) : null, mttr, cout: total[0].cout, ...(() => { const g = agr(fiab); return { disponibilite: g.dispo, mtbf: g.mtbf, arret_h: g.arret_h }; })(), lignes_sans_prix: total[0].sans_prix }, sites, equipements: top, mensuel: mois });
   }
 
   // ---------- Paramètres (taux horaire) et budgets

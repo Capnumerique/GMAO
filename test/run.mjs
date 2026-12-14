@@ -736,5 +736,35 @@ r = await app.fetch(new Request("https://t.local/api/cron/notifications", { meth
 const v17_mailsV17 = mails.slice(v17_nSla).map((x) => x.body.textContent || "").join("\n");
 ck("récapitulatif : contrat à échéance et SLA dépassé", /Contrats de maintenance à échéance/.test(v17_mailsV17) && /Maintenance chaudière/.test(v17_mailsV17) && /Délai de contrat de maintenance dépassé/.test(v17_mailsV17), v17_mailsV17.slice(0, 300));
 
+// --- v18 : disponibilité, MTBF et paliers d'alerte réglementaire
+r = await call("POST", "/api/lieux", { nom: "Site fiabilité" }, adm); const v18_site = r.j.id;
+r = await call("POST", "/api/equipements", { nom: "Machine fiabilité", domaine: "pedagogique", lieu_id: v18_site }, adm); const v18_eq = r.j.id;
+r = await call("POST", "/api/interventions", { titre: "Panne fiabilité", equipement_id: v18_eq, type: "curatif" }, adm); const v18_iv = r.j.id;
+await v17_tdb.query("UPDATE interventions SET date_demande = now() - interval '48 hours', date_cloture = now() - interval '24 hours', statut='terminee' WHERE id=$1", [v18_iv]);
+r = await call("GET", `/api/statistiques?jours=30&site=${v18_site}`, null, adm);
+const v18_t = r.j.equipements.find((x) => x.id === v18_eq);
+ck("disponibilité : 24 h d'arrêt sur 30 jours", v18_t && Math.abs(v18_t.dispo - 96.7) < 0.2 && Math.abs(v18_t.arret_h - 24) < 0.2, v18_t);
+ck("MTBF : (720 − 24) h pour 1 panne", v18_t && Math.abs(v18_t.mtbf - 696) < 1, v18_t);
+ck("disponibilité du site et synthèse", r.j.sites[0] && Math.abs(r.j.sites[0].dispo - 96.7) < 0.2 && Math.abs(r.j.synthese.disponibilite - 96.7) < 0.2 && Math.abs(r.j.synthese.mtbf - 696) < 1, r.j.synthese);
+await v17_tdb.query("UPDATE interventions SET date_cloture = NULL, statut='en_cours' WHERE id=$1", [v18_iv]);
+r = await call("GET", `/api/statistiques?jours=30&site=${v18_site}`, null, adm);
+ck("panne ouverte : l'arrêt court jusqu'à maintenant", r.j.synthese.arret_h >= 47.9 && r.j.synthese.disponibilite < 93.5, r.j.synthese);
+r = await call("POST", "/api/equipements", { nom: "Machine sans panne", domaine: "pedagogique", lieu_id: v18_site }, adm);
+r = await call("GET", `/api/statistiques?jours=30&site=${v18_site}`, null, adm);
+ck("équipement sans panne compté dans le parc", r.j.synthese.pannes === 1 && r.j.sites[0].equipements === 2, r.j.synthese);
+r = await call("GET", "/api/statistiques?jours=30", null, v17_tecA.c); ck("statistiques techniciens : disponibilité dans le périmètre", r.s === 200 && "disponibilite" in r.j.synthese, r.j.synthese);
+const v18_k0 = (await call("GET", "/api/dashboard", null, adm)).j.kpi;
+const v18_d = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+for (const [n, titre] of [[-3, "Contrôle en retard V18"], [5, "Contrôle J5 V18"], [12, "Contrôle J12 V18"], [25, "Contrôle J25 V18"]]) {
+  r = await call("POST", "/api/plans", { titre, equipement_id: v18_eq, periodicite_jours: 365, prochaine_date: v18_d(n), reglementaire: true, organisme: "APAVE" }, adm); ck("plan réglementaire " + titre, r.s === 201, r.j);
+}
+await v17_tdb.query("UPDATE interventions SET date_prevue = current_date - 3 WHERE plan_id IN (SELECT id FROM plans_preventifs WHERE titre=$1)", ["Contrôle en retard V18"]); // un plan échu génère aussitôt son intervention : le retard se lit alors sur elle
+const v18_k1 = (await call("GET", "/api/dashboard", null, adm)).j.kpi;
+ck("dashboard : paliers réglementaires", v18_k1.reg_retard - v18_k0.reg_retard === 1 && v18_k1.reg_j7 - v18_k0.reg_j7 === 1 && v18_k1.reg_j15 - v18_k0.reg_j15 === 1 && v18_k1.reg_j30 - v18_k0.reg_j30 === 1, [v18_k0, v18_k1]);
+const v18_n = mails.length;
+r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } }));
+const v18_m = mails.slice(v18_n).map((x) => x.body.textContent || "").join(" ");
+ck("récapitulatif : 4 paliers réglementaires", /EN RETARD/.test(v18_m) && /moins de 7 jours/.test(v18_m) && /moins de 15 jours/.test(v18_m) && /moins de 30 jours/.test(v18_m) && /J-5\)/.test(v18_m) && /3 j de retard/.test(v18_m), v18_m.slice(0, 400));
+
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);
