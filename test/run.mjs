@@ -606,5 +606,135 @@ r = await call("GET", `/api/interventions/${ivG}/detail`, null, usrG.c); ck("sig
 r = await call("GET", "/api/interventions", null, pilG.c); const lg = r.j.find((x) => x.id === ivG); ck("signature : listes légères (indicateur sans image)", lg && lg.signee === true && !("image" in lg) && !JSON.stringify(r.j).includes("iVBOR"), lg);
 r = await call("POST", `/api/interventions/${ivO}/signature`, { signataire: "Pilote", image: PNG1 }, pilG.c); ck("signature : pilote signe pour une demande", r.s === 201, r.j);
 r = await call("DELETE", "/api/interventions/" + ivG, null, adm); ck("signature : supprimée avec l'intervention", r.s === 200, r.j);
+// =============================================================== v17 : fournisseurs, contrats, achats
+const v17_tdb = globalThis.__testDb;
+const v17_pilA = await mk(adm, "v17_pilA@t.fr", "pilote");
+const v17_tecA = await mk(adm, "v17_tecA@t.fr", "technicien");
+const v17_foA = await mk(adm, "v17_foA@t.fr", "formateur", { perimetre: "pedagogique" });
+const v17_usrA = await mk(adm, "v17_usrA@t.fr", "utilisateur");
+const v17_lecA = await mk(adm, "v17_lecA@t.fr", "lecteur");
+const v17_preA = await mk(adm, "v17_preA@t.fr", "prestataire");
+const v17_apA = await mk(adm, "v17_apA@t.fr", "apprenant");
+
+// --- référentiel fournisseurs
+r = await call("POST", "/api/fournisseurs", { nom: "Clim'Oise", email: "contact@climoise.fr", telephone: "03 44 00 00 00", specialites: "CVC, chaudières" }, v17_pilA.c); ck("fournisseur créé", r.s === 201 && r.j.nom === "Clim'Oise" && r.j.nb_evaluations === 0, r.j); const v17_fr1 = r.j.id;
+r = await call("POST", "/api/fournisseurs", { nom: "clim'oise" }, v17_pilA.c); ck("fournisseur : doublon refusé (casse ignorée)", r.s === 409, r.j);
+r = await call("POST", "/api/fournisseurs", { nom: "" }, v17_pilA.c); ck("fournisseur : nom obligatoire", r.s === 400, r.j);
+r = await call("POST", "/api/fournisseurs", { nom: "Atlas Copco" }, v17_tecA.c); ck("technicien crée un fournisseur", r.s === 201, r.j); const v17_fr2 = r.j.id;
+r = await call("POST", "/api/fournisseurs", { nom: "Intrus" }, v17_usrA.c); ck("utilisateur ne crée pas de fournisseur", r.s === 403, r.j);
+r = await call("GET", "/api/fournisseurs", null, v17_usrA.c); ck("utilisateur ne lit pas les fournisseurs", r.s === 403, r.j);
+r = await call("GET", "/api/fournisseurs", null, v17_preA.c); ck("prestataire ne lit pas les fournisseurs", r.s === 403, r.j);
+r = await call("GET", "/api/fournisseurs", null, v17_lecA.c); ck("lecteur lit les fournisseurs", r.s === 200 && r.j.length >= 2, r.s);
+r = await call("POST", "/api/fournisseurs", { nom: "Apprenti" }, v17_apA.c); ck("apprenti ne propose pas de fournisseur", r.s === 403, r.s);
+r = await call("PUT", "/api/fournisseurs/" + v17_fr2, { contact: "Mme Durand", actif: false }, v17_pilA.c); ck("fournisseur modifié", r.s === 200 && r.j.contact === "Mme Durand" && r.j.actif === false, r.j);
+r = await call("GET", "/api/fournisseurs?q=chaudi", null, v17_pilA.c); ck("recherche par spécialité", r.j.length === 1 && r.j[0].id === v17_fr1, r.j);
+
+// --- liaison équipement / stock / intervention (texte historique synchronisé)
+r = await call("POST", "/api/equipements", { nom: "Chaudière V17", domaine: "batiment", fournisseur_id: v17_fr1 }, v17_pilA.c); ck("équipement lié à un fournisseur", r.s === 201 && r.j.fournisseur === "Clim'Oise" && r.j.fournisseur_id === v17_fr1, r.j); const v17_eqV = r.j.id;
+r = await call("PUT", "/api/equipements/" + v17_eqV, { fournisseur_id: null }, v17_pilA.c); ck("fournisseur retiré : texte effacé", r.s === 200 && r.j.fournisseur === null && r.j.fournisseur_id === null, r.j);
+r = await call("PUT", "/api/equipements/" + v17_eqV, { fournisseur_id: 999999 }, v17_pilA.c); ck("fournisseur inconnu refusé", r.s === 400, r.j);
+r = await call("POST", "/api/equipements", { nom: "Presse V17", domaine: "pedagogique", fournisseur: "ATLAS COPCO" }, v17_pilA.c); ck("texte libre rattaché au référentiel", r.s === 201 && r.j.fournisseur_id === v17_fr2, r.j); const v17_eqP = r.j.id;
+r = await call("POST", "/api/stocks", { reference: "V17-FIL", designation: "Filtre V17", quantite: 1, seuil_alerte: 5, domaine: "batiment", prix_unitaire: 20, fournisseur_id: v17_fr1 }, v17_pilA.c); ck("article lié à un fournisseur", r.s === 201 && r.j.fournisseur === "Clim'Oise", r.j); const v17_stF = r.j.id;
+r = await call("POST", "/api/stocks", { reference: "V17-JNT", designation: "Joint V17", quantite: 10, seuil_alerte: 2, domaine: "pedagogique" }, v17_pilA.c); const v17_stJ = r.j.id;
+r = await call("POST", "/api/interventions", { titre: "Réglage brûleur", equipement_id: v17_eqV, prestataire: "Clim'Oise", type: "curatif" }, v17_pilA.c); ck("intervention : prestataire rattaché au référentiel", r.s === 201 && r.j.fournisseur_id === v17_fr1, r.j); const v17_ivV = r.j.id;
+
+// --- évaluations et fiche
+r = await call("POST", `/api/fournisseurs/${v17_fr1}/evaluations`, { note: 6 }, v17_pilA.c); ck("note hors limites refusée", r.s === 400, r.j);
+r = await call("POST", `/api/fournisseurs/${v17_fr1}/evaluations`, { note: 4, commentaire: "Rapide", intervention_id: v17_ivV }, v17_pilA.c); ck("évaluation enregistrée", r.s === 201, r.j);
+r = await call("POST", `/api/fournisseurs/${v17_fr1}/evaluations`, { note: 2 }, v17_usrA.c); ck("utilisateur n'évalue pas", r.s === 403, r.j);
+r = await call("GET", `/api/fournisseurs/${v17_fr1}/fiche`, null, v17_pilA.c); ck("fiche fournisseur", r.s === 200 && r.j.fournisseur.note_moyenne === 4 && r.j.evaluations.length === 1 && r.j.stats.nb === 1 && r.j.interventions[0].id === v17_ivV, r.j);
+r = await call("GET", `/api/fournisseurs/${v17_fr1}/fiche`, null, v17_usrA.c); ck("fiche fournisseur : droits", r.s === 403, r.s);
+
+// --- contrats et SLA
+r = await call("POST", "/api/contrats", { titre: "Maintenance chaudière", fournisseur_id: v17_fr1, date_debut: "2026-06-01", date_fin: "2026-01-01" }, v17_pilA.c); ck("contrat : fin avant début refusée", r.s === 400, r.j);
+r = await call("POST", "/api/contrats", { titre: "Maintenance chaudière", fournisseur_id: 999999 }, v17_pilA.c); ck("contrat : fournisseur inconnu refusé", r.s === 400, r.j);
+const v17_dans = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+r = await call("POST", "/api/contrats", { titre: "Maintenance chaudière", fournisseur_id: v17_fr1, domaine: "batiment", periodicite: "annuelle", date_debut: v17_dans(-300), date_fin: v17_dans(30), sla_delai_h: 4, montant_annuel: 1800 }, v17_pilA.c); ck("contrat créé", r.s === 201 && r.j.sla_delai_h === 4 && r.j.montant_annuel === 1800 && r.j.jours_restants === 30 && r.j.expire === false && r.j.fournisseur === "Clim'Oise", r.j); const v17_ct1 = r.j.id;
+r = await call("POST", "/api/contrats", { titre: "Contrat tous domaines", date_fin: v17_dans(200) }, v17_pilA.c); const v17_ct2 = r.j.id;
+r = await call("POST", "/api/contrats", { titre: "Contrat périmé", domaine: "pedagogique", date_fin: v17_dans(-5) }, v17_pilA.c); ck("contrat expiré signalé", r.s === 201 && r.j.expire === true, r.j); const v17_ct3 = r.j.id;
+r = await call("GET", "/api/contrats", null, v17_usrA.c); ck("utilisateur ne lit pas les contrats", r.s === 403, r.s);
+r = await call("GET", "/api/contrats", null, v17_foA.c); ck("périmètre : formateur ne voit pas un contrat bâtiment", r.s === 200 && !r.j.some((x) => x.id === v17_ct1) && r.j.some((x) => x.id === v17_ct2) && r.j.some((x) => x.id === v17_ct3), r.j.map((x) => x.titre));
+r = await call("POST", "/api/contrats", { titre: "Hors périmètre", domaine: "batiment" }, v17_foA.c); ck("périmètre : formateur ne crée pas de contrat bâtiment", r.s === 403, r.s);
+r = await call("POST", `/api/contrats/${v17_ct1}/equipements`, { ajouter: [v17_eqV, 999999] }, v17_pilA.c); ck("contrat : équipement inconnu refusé", r.s === 400, r.j);
+r = await call("POST", `/api/contrats/${v17_ct1}/equipements`, { ajouter: [v17_eqV] }, v17_pilA.c); ck("équipement rattaché au contrat", r.s === 200 && r.j.ajoutes === 1, r.j);
+r = await call("GET", `/api/equipements/${v17_eqV}`, null, v17_pilA.c); ck("équipement : contrat affiché", r.j.contrat_id === v17_ct1 && r.j.contrat === "Maintenance chaudière", r.j);
+// SLA : une panne ouverte depuis 10 h pour un délai garanti de 4 h
+r = await call("POST", "/api/interventions", { titre: "Panne chaudière SLA", equipement_id: v17_eqV, type: "curatif", priorite: "haute" }, v17_pilA.c); const v17_ivS17 = r.j.id;
+r = await call("GET", `/api/contrats/${v17_ct1}/fiche`, null, v17_pilA.c); ck("SLA : pas dépassé au départ", r.j.contrat.sla_depasses === 0 && r.j.interventions.every((x) => !x.sla_depassee), r.j.contrat);
+await v17_tdb.query("UPDATE interventions SET date_demande = now() - interval '10 hours' WHERE id=$1", [v17_ivS17]);
+r = await call("GET", `/api/contrats/${v17_ct1}/fiche`, null, v17_pilA.c); ck("SLA : dépassement détecté", r.s === 200 && r.j.contrat.sla_depasses === 1 && r.j.equipements.length === 1 && r.j.interventions.find((x) => x.id === v17_ivS17).sla_depassee === true, r.j.contrat);
+r = await call("GET", `/api/fournisseurs/${v17_fr1}/fiche`, null, v17_pilA.c); ck("fiche fournisseur : SLA dépassés et contrat", r.j.stats.sla_depasses === 1 && r.j.contrats.length === 1, r.j.stats);
+r = await call("GET", "/api/dashboard", null, v17_pilA.c); ck("tableau de bord : contrat à échéance, SLA dépassé, garanties", r.j.kpi.contrats_echeance >= 1 && r.j.kpi.sla_depasses === 1 && typeof r.j.kpi.garanties_echeance === "number" && typeof r.j.kpi.achats_a_valider === "number", r.j.kpi);
+r = await call("POST", `/api/contrats/${v17_ct1}/equipements`, { retirer: [v17_eqV] }, v17_pilA.c); ck("équipement retiré du contrat", r.s === 200 && r.j.retires === 1, r.j);
+r = await call("GET", "/api/export/contrats", null, v17_pilA.c); ck("export CSV des contrats", r.s === 200 && (await r.r.text()).includes("Maintenance chaudière"));
+r = await call("GET", "/api/export/fournisseurs", null, v17_pilA.c); ck("export CSV des fournisseurs", r.s === 200);
+
+// --- suggestions de réapprovisionnement
+r = await call("GET", "/api/achats/suggestions", null, v17_pilA.c); const v17_sf = r.j.find((x) => x.id === v17_stF);
+ck("suggestion : article sous le seuil (cible = 2 × seuil)", r.s === 200 && v17_sf && v17_sf.a_commander === 9 && v17_sf.fournisseur === "Clim'Oise" && !r.j.some((x) => x.id === v17_stJ), r.j);
+r = await call("GET", "/api/achats/suggestions", null, v17_usrA.c); ck("suggestions : droits", r.s === 403, r.s);
+r = await call("GET", "/api/achats/suggestions", null, v17_apA.c); ck("achats : apprenti refusé", r.s === 403, r.s);
+r = await call("GET", "/api/achats/suggestions", null, v17_preA.c); ck("achats : prestataire refusé", r.s === 403, r.s);
+r = await call("GET", "/api/achats", null, adm, sb); ck("achats : indisponibles en bac à sable", r.s === 403, r.s);
+
+// --- demandes d'achat
+r = await call("POST", "/api/achats", { fournisseur_id: v17_fr1, domaine: "batiment", objet: "Filtres chaufferie", lignes: [] }, v17_tecA.c); ck("DA : au moins une ligne", r.s === 400, r.j);
+r = await call("POST", "/api/achats", { fournisseur_id: v17_fr1, domaine: "batiment", lignes: [{ designation: "x", quantite: 0 }] }, v17_tecA.c); ck("DA : quantité invalide", r.s === 400, r.j);
+r = await call("POST", "/api/achats", { fournisseur_id: v17_fr1, domaine: "batiment", lignes: [{ designation: "", quantite: 1 }] }, v17_tecA.c); ck("DA : désignation obligatoire", r.s === 400, r.j);
+r = await call("POST", "/api/achats", { fournisseur_id: v17_fr1, domaine: "nimporte", lignes: [{ designation: "x", quantite: 1 }] }, v17_pilA.c); ck("DA : domaine invalide", r.s === 400, r.j);
+r = await call("POST", "/api/achats", { fournisseur_id: v17_fr1, domaine: "pedagogique", objet: "Hors périmètre", lignes: [{ designation: "x", quantite: 1 }] }, v17_tecA.c); ck("DA : technicien (bâtiment) ne crée pas de DA pédagogique", r.s === 403, r.j);
+r = await call("POST", "/api/achats", { objet: "Réappro filtres", lignes: [{ stock_id: v17_stF, quantite: 9 }, { designation: "Raccord laiton", reference: "RL-1", quantite: 4, unite: "u", prix_unitaire: "3,5" }], domaine: "batiment", fournisseur_id: v17_fr1 }, v17_tecA.c);
+ck("DA créée en brouillon (ligne reprise du stock : désignation, prix)", r.s === 201 && /^DA-\d{4}-\d{4}$/.test(r.j.numero) && r.j.statut === "brouillon" && r.j.lignes.length === 2 && r.j.lignes[0].designation === "Filtre V17" && r.j.lignes[0].prix_unitaire === 20 && r.j.total === 194 && r.j.sans_prix === 0 && r.j.fournisseur === "Clim'Oise", r.j); const v17_da1 = r.j.id;
+r = await call("GET", "/api/achats/suggestions", null, v17_pilA.c); ck("suggestion : un brouillon ne compte pas comme commandé", r.j.find((x) => x.id === v17_stF).en_commande === 0, r.j);
+r = await call("PUT", `/api/achats/${v17_da1}`, { objet: "Réappro filtres (v2)", lignes: [{ stock_id: v17_stF, quantite: 9 }, { designation: "Raccord laiton", reference: "RL-1", quantite: 5, prix_unitaire: 3.5 }] }, v17_usrA.c); ck("DA : modification refusée sans droit", r.s === 403, r.s);
+r = await call("PUT", `/api/achats/${v17_da1}`, { objet: "Réappro filtres (v2)", lignes: [{ stock_id: v17_stF, quantite: 9 }, { designation: "Raccord laiton", reference: "RL-1", quantite: 5, prix_unitaire: 3.5 }] }, v17_tecA.c); ck("DA : brouillon modifié par son auteur", r.s === 200 && r.j.objet === "Réappro filtres (v2)" && r.j.lignes.length === 2 && r.j.total === 197.5, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/statut`, { statut: "validee" }, v17_tecA.c); ck("DA : le technicien ne valide pas", r.s === 403, r.s);
+r = await call("POST", `/api/achats/${v17_da1}/statut`, { statut: "commandee" }, v17_pilA.c); ck("DA : pas de commande sans validation", r.s === 409, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/statut`, { statut: "a_valider" }, v17_tecA.c); ck("DA soumise à validation", r.s === 200 && r.j.statut === "a_valider", r.j);
+r = await call("PUT", `/api/achats/${v17_da1}`, { objet: "x" }, v17_tecA.c); ck("DA : plus modifiable une fois soumise", r.s === 409, r.j);
+r = await call("GET", "/api/achats/suggestions", null, v17_pilA.c); ck("suggestion : la DA soumise est décomptée (plus rien à commander)", !r.j.some((x) => x.id === v17_stF), r.j);
+r = await call("GET", "/api/dashboard", null, v17_pilA.c); ck("tableau de bord : DA à valider", r.j.kpi.achats_a_valider === 1, r.j.kpi);
+r = await call("POST", `/api/achats/${v17_da1}/statut`, { statut: "refusee", motif: "Trop cher" }, v17_pilA.c); ck("DA refusée avec motif", r.s === 200 && r.j.statut === "refusee" && r.j.motif_refus === "Trop cher" && r.j.valideur, r.j);
+r = await call("PUT", `/api/achats/${v17_da1}`, { lignes: [{ stock_id: v17_stF, quantite: 9 }] }, v17_tecA.c); ck("DA refusée : corrigée (retour en brouillon)", r.s === 200 && r.j.statut === "brouillon" && r.j.motif_refus === null && r.j.lignes.length === 1, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/statut`, { statut: "validee" }, v17_pilA.c); ck("DA validée directement par un valideur", r.s === 200 && r.j.statut === "validee", r.j);
+r = await call("POST", `/api/achats/${v17_da1}/statut`, { statut: "validee" }, v17_pilA.c); ck("DA : double validation refusée", r.s === 409, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/reception`, { lignes: [{ id: 0, quantite: 1 }] }, v17_pilA.c); ck("DA : pas de réception avant la commande", r.s === 409, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/statut`, { statut: "commandee", numero_commande: "BC-2026-42" }, v17_pilA.c); ck("DA commandée", r.s === 200 && r.j.statut === "commandee" && r.j.numero_commande === "BC-2026-42" && r.j.date_commande, r.j);
+r = await call("GET", "/api/achats/suggestions", null, v17_pilA.c); ck("suggestion : article commandé non resuggéré", !r.j.some((x) => x.id === v17_stF), r.j);
+const v17_lig = (await call("GET", `/api/achats/${v17_da1}`, null, v17_pilA.c)).j.lignes[0];
+r = await call("POST", `/api/achats/${v17_da1}/reception`, { lignes: [{ id: v17_lig.id, quantite: 10 }] }, v17_pilA.c); ck("réception : plus que commandé refusée", r.s === 400, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/reception`, { lignes: [{ id: v17_lig.id, quantite: 4 }] }, v17_pilA.c); ck("réception partielle", r.s === 200 && r.j.statut === "partielle" && r.j.lignes[0].quantite_recue === 4, r.j);
+r = await call("GET", `/api/stocks/${v17_stF}`, null, v17_pilA.c); ck("réception : le stock augmente", Number(r.j.quantite) === 5, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/reception`, { lignes: [{ id: v17_lig.id, quantite: 6 }] }, v17_pilA.c); ck("réception : plus que le reste refusée", r.s === 400, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/reception`, { lignes: [{ id: v17_lig.id, quantite: 5 }] }, v17_lecA.c); ck("réception : droits (lecteur)", r.s === 403, r.s);
+r = await call("POST", `/api/achats/${v17_da1}/reception`, { lignes: [{ id: v17_lig.id, quantite: 5 }] }, v17_pilA.c); ck("réception complète : demande soldée", r.s === 200 && r.j.statut === "recue", r.j);
+r = await call("GET", `/api/stocks/${v17_stF}`, null, v17_pilA.c); ck("réception : stock à jour (1 + 9)", Number(r.j.quantite) === 10, r.j);
+r = await call("GET", `/api/stocks/${v17_stF}/mouvements`, null, v17_pilA.c); ck("réception : mouvements tracés", r.j.filter((m) => /Réception DA-/.test(m.motif || "")).length === 2, r.j);
+r = await call("POST", `/api/achats/${v17_da1}/statut`, { statut: "annulee" }, v17_pilA.c); ck("DA reçue : plus annulable", r.s === 409, r.j);
+r = await call("DELETE", `/api/achats/${v17_da1}`, null, adm); ck("DA reçue : pas supprimable", r.s === 409, r.j);
+// refus / annulation / suppression / périmètre / lecture
+r = await call("POST", "/api/achats", { domaine: "pedagogique", objet: "Matière TP", soumettre: true, lignes: [{ stock_id: v17_stJ, quantite: 3, prix_unitaire: 2 }] }, v17_pilA.c); ck("DA soumise dès la création", r.s === 201 && r.j.statut === "a_valider" && r.j.fournisseur === null, r.j); const v17_da2 = r.j.id;
+r = await call("POST", `/api/achats/${v17_da2}/statut`, { statut: "validee" }, v17_pilA.c);
+r = await call("POST", `/api/achats/${v17_da2}/statut`, { statut: "commandee" }, v17_pilA.c); ck("DA : pas de commande sans fournisseur", r.s === 400, r.j);
+r = await call("GET", "/api/achats", null, v17_tecA.c); ck("périmètre : technicien (bâtiment) ne voit pas la DA pédagogique", r.s === 200 && r.j.some((x) => x.id === v17_da1) && !r.j.some((x) => x.id === v17_da2), r.j.map((x) => x.numero));
+r = await call("GET", `/api/achats/${v17_da2}`, null, v17_tecA.c); ck("périmètre : DA hors périmètre introuvable", r.s === 404, r.s);
+r = await call("GET", "/api/achats?statut=ouvertes", null, v17_pilA.c); ck("filtre des DA ouvertes", r.j.some((x) => x.id === v17_da2) && !r.j.some((x) => x.id === v17_da1), r.j.map((x) => x.statut));
+r = await call("GET", "/api/achats", null, v17_lecA.c); ck("lecteur : DA en lecture", r.s === 200, r.s);
+r = await call("POST", "/api/achats", { domaine: "batiment", lignes: [{ designation: "x", quantite: 1 }] }, v17_lecA.c); ck("lecteur : pas de création", r.s === 403, r.s);
+r = await call("POST", `/api/achats/${v17_da2}/statut`, { statut: "annulee" }, v17_pilA.c); ck("DA annulée", r.s === 200 && r.j.statut === "annulee", r.j);
+r = await call("DELETE", `/api/achats/${v17_da2}`, null, v17_tecA.c); ck("suppression : droit « del » requis", r.s === 403, r.s);
+r = await call("DELETE", `/api/achats/${v17_da2}`, null, adm); ck("DA annulée supprimée", r.s === 200, r.j);
+r = await call("GET", "/api/export/achats", null, v17_pilA.c); const v17_csvA = await r.r.text(); ck("export CSV des achats", r.s === 200 && v17_csvA.includes("BC-2026-42") && v17_csvA.includes("Raccord") === false && v17_csvA.includes("Filtre V17"), v17_csvA.slice(0, 200));
+r = await call("GET", "/api/journal", null, adm); ck("achats : actions journalisées", r.j.some((x) => x.entite === "achats" && x.action === "reception"), r.j.slice(0, 3));
+// suppression d'un fournisseur : les références sont conservées (texte), rien ne casse
+r = await call("DELETE", "/api/fournisseurs/" + v17_fr2, null, adm); ck("fournisseur supprimé", r.s === 200, r.j);
+r = await call("GET", "/api/equipements/" + v17_eqP, null, v17_pilA.c); ck("équipement : texte du fournisseur conservé", r.s === 200 && r.j.fournisseur_id === null && r.j.fournisseur === "ATLAS COPCO", r.j);
+// récapitulatif e-mail : contrats à échéance et SLA
+const v17_nSla = mails.length;
+r = await call("POST", `/api/contrats/${v17_ct1}/equipements`, { ajouter: [v17_eqV] }, v17_pilA.c);
+r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } }));
+const v17_mailsV17 = mails.slice(v17_nSla).map((x) => x.body.textContent || "").join("\n");
+ck("récapitulatif : contrat à échéance et SLA dépassé", /Contrats de maintenance à échéance/.test(v17_mailsV17) && /Maintenance chaudière/.test(v17_mailsV17) && /Délai de contrat de maintenance dépassé/.test(v17_mailsV17), v17_mailsV17.slice(0, 300));
+
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);

@@ -217,6 +217,7 @@ function stopScan() { if (scanStream) { scanStream.getTracks().forEach((t) => t.
 /* ---------- Référentiels ---------- */
 async function loadRefs() {
   [S.dir, S.cats, S.lieux] = await Promise.all([api('directory'), api('categories'), api('lieux')]);
+  await loadFrn();
 }
 const dom = (d) => (d === 'batiment' ? 'Bât' : 'Péda');
 const catOpts = () => S.cats.map((c) => [c.id, `${dom(c.domaine)} · ${c.nom}`]);
@@ -372,6 +373,10 @@ async function vDashboard() {
     ${kpi(k.ouvertes, 'Interventions ouvertes', '#/interventions')}
     ${can('valider') ? kpi(k.propositions, 'Propositions à valider', '#/validations', k.propositions > 0 ? 'warn' : '') : ''}
     ${kpi(k.preventif_du, 'Préventif à lancer', '#/preventif', k.preventif_du > 0 ? 'warn' : '')}
+    ${achatsOk() && can('ach.v') ? kpi(k.achats_a_valider, 'Achats à valider', '#/achats', k.achats_a_valider > 0 ? 'warn' : '') : ''}
+    ${achatsOk() ? kpi(k.contrats_echeance, 'Contrats à échéance (60 j)', '#/achats?tab=ctr', k.contrats_echeance > 0 ? 'warn' : '') : ''}
+    ${achatsOk() ? kpi(k.sla_depasses, 'Délais de contrat dépassés', '#/achats?tab=ctr', k.sla_depasses > 0 ? 'warn' : '') : ''}
+    ${can('eq.w') ? kpi(k.garanties_echeance, 'Garanties qui se terminent (60 j)', '#/equipements', k.garanties_echeance > 0 ? 'warn' : '') : ''}
     ${kpi(k.terminees_30j, 'Terminées (30 j)', '#/interventions?statut=terminee')}
     ${kpi(k.duree_moyenne === null ? '—' : num(k.duree_moyenne) + ' h', 'Durée moyenne (90 j)', '#/interventions?statut=terminee')}
    </div>
@@ -455,8 +460,8 @@ function eqFields() {
     { k: 'marque', label: 'Marque' }, { k: 'modele', label: 'Modèle' }, { k: 'numero_serie', label: 'N° de série' },
     { k: 'date_mise_service', label: 'Mise en service', type: 'date' }, { k: 'responsable_id', label: 'Responsable', type: 'select', options: userOpts() },
     { k: 'section_id', label: 'Section (budget, taux horaire)', type: 'select', options: (S.secOpts || []) },
-    { k: 'date_achat', label: 'Date d’achat', type: 'date' }, { k: 'prix_achat', label: 'Prix d’achat (€ HT)', type: 'number' }, { k: 'fournisseur', label: 'Fournisseur' },
-    { k: 'fin_garantie', label: 'Fin de garantie', type: 'date' }, { k: 'contrat_maintenance', label: 'Contrat de maintenance', hint: 'Prestataire, n° de contrat, échéance…' },
+    { k: 'date_achat', label: 'Date d’achat', type: 'date' }, { k: 'prix_achat', label: 'Prix d’achat (€ HT)', type: 'number' }, frnField(),
+    { k: 'fin_garantie', label: 'Fin de garantie', type: 'date' }, ...(S.ctrOpts ? [{ k: 'contrat_id', label: 'Contrat de maintenance (référentiel)', type: 'select', options: S.ctrOpts, hint: 'Gérés dans le menu Achats › Contrats' }] : []), { k: 'contrat_maintenance', label: 'Contrat (texte libre)', hint: 'Prestataire, n° de contrat, échéance…' },
     { k: 'lat', label: 'Latitude GPS', type: 'number', hint: 'Ex. 49.43 (facultatif)' }, { k: 'lon', label: 'Longitude GPS', type: 'number', hint: 'Ex. 2.08' },
     { k: 'notes', label: 'Notes', type: 'textarea', full: true },
   ];
@@ -528,7 +533,7 @@ async function eqOpen(id) {
    <div>${badge('domaine', e.domaine)} ${badge('statutEq', e.statut)} ${badge('criticite', e.criticite)} ${e.sous_garantie ? '<span class="badge b-ok">Sous garantie</span>' : ''}</div>
    <dl class="dl"><dt>Catégorie</dt><dd>${esc(e.categorie || '—')}</dd><dt>Lieu</dt><dd>${esc(e.lieu || '—')}</dd><dt>Marque / modèle</dt><dd>${esc([e.marque, e.modele].filter(Boolean).join(' ') || '—')}</dd>
    <dt>N° de série</dt><dd>${esc(e.numero_serie || '—')}</dd><dt>Mise en service</dt><dd>${fmtDate(e.date_mise_service)}</dd><dt>Responsable</dt><dd>${esc(e.responsable || '—')}</dd><dt>Section</dt><dd>${esc(e.section || '—')}</dd>
-   <dt>Achat</dt><dd>${e.prix_achat ? eur(e.prix_achat) + ' HT' : '—'}${e.date_achat ? ' · ' + fmtDate(e.date_achat) : ''}${e.fournisseur ? ' · ' + esc(e.fournisseur) : ''}</dd><dt>Garantie</dt><dd>${e.fin_garantie ? 'jusqu’au ' + fmtDate(e.fin_garantie) : '—'}</dd><dt>Contrat de maintenance</dt><dd>${esc(e.contrat_maintenance || '—')}</dd><dt>Position GPS</dt><dd>${geoLink(e.lat, e.lon)}</dd><dt>Notes</dt><dd>${esc(e.notes || '—')}</dd></dl>
+   <dt>Achat</dt><dd>${e.prix_achat ? eur(e.prix_achat) + ' HT' : '—'}${e.date_achat ? ' · ' + fmtDate(e.date_achat) : ''}${e.fournisseur ? ' · ' + esc(e.fournisseur) : ''}</dd><dt>Garantie</dt><dd>${e.fin_garantie ? 'jusqu’au ' + fmtDate(e.fin_garantie) : '—'}</dd><dt>Contrat de maintenance</dt><dd>${esc([e.contrat, e.contrat_maintenance].filter(Boolean).join(' · ') || '—')}</dd><dt>Position GPS</dt><dd>${geoLink(e.lat, e.lon)}</dd><dt>Notes</dt><dd>${esc(e.notes || '—')}</dd></dl>
    <div class="qrbox" title="QR code de l'équipement">${qrSvg(e.code)}<span class="small">${esc(e.code)}</span></div>
    <div class="actions" style="justify-content:flex-start;margin:0 0 1rem"><button class="btn sec noprint" data-act="print">Imprimer / PDF</button>${can('eq.w') ? `<button class="btn sec" data-act="eq-edit" data-id="${e.id}">Modifier</button>` : ''}${can('pl.w') ? `<button class="btn sec" data-act="pl-new" data-eq="${e.id}">+ Plan préventif</button>` : ''}
    ${can('del') ? `<button class="btn dng" data-act="eq-del" data-id="${e.id}">Supprimer</button>` : ''}</div>
@@ -589,6 +594,7 @@ function eqImportTpl() {
 async function eqForm(id) {
   const cur = id ? await api('equipements/' + id) : {};
   S.secOpts = (await api('sections').catch(() => [])).map((x) => [x.id, x.nom]);
+  await loadFrn(); S.frnOpts = withCurrent(S.frnOpts, cur.fournisseur_id, cur.fournisseur); S.ctrOpts = withCurrent(S.ctrOpts, cur.contrat_id, cur.contrat);
   const lieu = S.lieux.find((l) => l.id === cur.lieu_id);
   const values = { ...cur, site_id: lieu ? (lieu.parent_id || lieu.id) : '', lieu_id: lieu && lieu.parent_id ? lieu.id : '' };
   formModal({ title: id ? 'Modifier l’équipement' : 'Nouvel équipement', fields: eqFields(), values, extra: `<div class="geo"><div class="small">Vous êtes devant l’équipement ? Remplissez latitude et longitude avec votre position actuelle (le navigateur vous demandera l’autorisation).</div><div class="actions" style="justify-content:flex-start;margin:.35rem 0 0"><button type="button" class="btn sec sm" data-act="geo-get">Utiliser ma position</button><span id="geo-st" class="small" role="status"></span></div></div>`,
@@ -602,6 +608,7 @@ async function eqForm(id) {
       if (d.espace_nouveau.trim()) lieuId = (await api('lieux', 'POST', { nom: d.espace_nouveau.trim(), parent_id: site })).id;
       else if (!lieuId) lieuId = site;
       const body = { ...d, lieu_id: lieuId }; delete body.site_id; delete body.site_nouveau; delete body.espace_nouveau;
+      if (!body.fournisseur_id && !cur.fournisseur_id) delete body.fournisseur_id; // liste sans choix : on garde un éventuel texte historique
       if (id) await api('equipements/' + id, 'PUT', body); else await api('equipements', 'POST', body);
       await loadRefs(); closeModal(); toast('Enregistré'); render();
     } });
@@ -639,7 +646,7 @@ function stFields(edit) {
     ...(edit ? [] : [{ k: 'quantite', label: 'Quantité initiale', type: 'number', req: true, def: 0 }, { k: 'zone_id', label: 'Zone de stockage', type: 'select', options: (S.zones || []).map((z) => [z.id, z.nom]), hint: 'Vide = « Non affecté ». Les mouvements et transferts se font ensuite depuis la fiche.' }]),
     { k: 'unite', label: 'Unité', req: true, def: 'u' },
     { k: 'seuil_alerte', label: "Seuil d'alerte (total)", type: 'number', def: 0, hint: '0 = pas d’alerte' }, { k: 'prix_unitaire', label: 'Prix unitaire (€ HT)', type: 'number', hint: 'Sert au calcul du coût des pièces dans les statistiques' }, { k: 'emplacement', label: 'Précision d’emplacement', hint: 'Facultatif : étagère, bac, tiroir…' },
-    { k: 'fournisseur', label: 'Fournisseur' }, { k: 'notes', label: 'Notes', type: 'textarea', full: true },
+    frnField(), { k: 'notes', label: 'Notes', type: 'textarea', full: true },
   ];
 }
 async function stOpen(id) {
@@ -657,8 +664,9 @@ async function stOpen(id) {
 async function stForm(id) {
   if (!S.zones) S.zones = await api('zones').catch(() => []);
   const cur = id ? await api('stocks/' + id) : {};
+  await loadFrn(); S.frnOpts = withCurrent(S.frnOpts, cur.fournisseur_id, cur.fournisseur);
   formModal({ title: id ? 'Modifier l’article' : 'Nouvel article', fields: stFields(!!id), values: cur, note: id ? 'Les quantités se modifient par mouvement ou transfert depuis la fiche de l’article.' : '',
-    onSubmit: async (d) => { if (id) await api('stocks/' + id, 'PUT', d); else await api('stocks', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+    onSubmit: async (d) => { if (!d.fournisseur_id && !cur.fournisseur_id) delete d.fournisseur_id; if (id) await api('stocks/' + id, 'PUT', d); else await api('stocks', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 
 /* ---------- Interventions ---------- */
@@ -760,7 +768,7 @@ let chronoTick = null;
 function ivTemps(i) {
   const t0 = Number(store.get(chronoKey(i.id)) || 0);
   return `<h3>Temps passé et coûts</h3><div class="timebox"><div class="chrono">${t0 ? `<span class="rec">●</span> Chrono en cours : <b id="chrono-t">${fmtElapsed(Date.now() - t0)}</b> <button class="btn sm" data-act="iv-chrono-stop" data-id="${i.id}">■ Arrêter et ajouter</button> <button class="btn sec sm" data-act="iv-chrono-cancel" data-id="${i.id}">Annuler</button>` : `<button class="btn sec sm" data-act="iv-chrono-start" data-id="${i.id}">▶ Démarrer le chrono</button>`}</div>
-   <div class="filters"><label class="small">Heures passées <input id="tx-h" type="number" step="0.05" min="0" value="${i.duree_heures ?? ''}" style="width:90px"></label><label class="small">Sous-traitance (€ HT) <input id="tx-e" type="number" step="0.01" min="0" value="${i.cout_externe ?? ''}" style="width:110px"></label><label class="small">Prestataire <input id="tx-p" value="${esc(i.prestataire || '')}" style="width:170px"></label><button class="btn sm" data-act="iv-temps" data-id="${i.id}">Enregistrer</button></div></div>`;
+   <div class="filters"><label class="small">Heures passées <input id="tx-h" type="number" step="0.05" min="0" value="${i.duree_heures ?? ''}" style="width:90px"></label><label class="small">Sous-traitance (€ HT) <input id="tx-e" type="number" step="0.01" min="0" value="${i.cout_externe ?? ''}" style="width:110px"></label><label class="small">Prestataire <input id="tx-p" value="${esc(i.prestataire || '')}" list="tx-frn" style="width:170px"><datalist id="tx-frn">${(S.frnOpts || []).map((o) => `<option value="${esc(o[1])}">`).join('')}</datalist></label><button class="btn sm" data-act="iv-temps" data-id="${i.id}">Enregistrer</button></div></div>`;
 }
 const fmtElapsed = (ms) => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`; };
 async function ivOpen(id) {
@@ -1351,6 +1359,286 @@ document.addEventListener('change', async (e) => {
   if (el.dataset && 'an' in el.dataset) { S.coutAn = el.value; render(); return; }
   if (el.dataset && 'sitesel' in el.dataset) { S.site = el.value || ''; store.set('marcel_site', S.site); render(); return; }
   if (el.dataset && 'sbsel' in el.dataset) { S.sb = el.value || null; store.set('marcel_sb', S.sb); location.hash = '#/dashboard'; await boot(); }
+});
+
+/* ---------- Achats : demandes d'achat, réapprovisionnement, fournisseurs, contrats de maintenance ---------- */
+Object.assign(L, {
+  statutDa: { brouillon: 'Brouillon', a_valider: 'À valider', validee: 'Validée', refusee: 'Refusée', commandee: 'Commandée', partielle: 'Partiellement reçue', recue: 'Reçue', annulee: 'Annulée' },
+});
+L.statutDaFiltre = { ouvertes: 'En cours', ...L.statutDa };
+Object.assign(BADGE, { statutDa: { brouillon: '', a_valider: 'b-warn', validee: 'b-mag', refusee: 'b-dark', commandee: 'b-amb', partielle: 'b-amb', recue: 'b-ok', annulee: 'b-dark' } });
+DEFAULTS.ac = { tab: 'da', statut: 'ouvertes', q: '' };
+F.ac = { ...DEFAULTS.ac };
+KEYS.achats = 'ac';
+ICONS.achats = '<path d="M3 4h2l2.4 11h10.2l2-8H6.2"/><circle cx="9" cy="20" r="1.2"/><circle cx="17" cy="20" r="1.2"/>';
+const achatsOk = () => (can('ach') || can('journal')) && !S.sandbox && !isAppPrenti();
+NAV.splice(3, 0, ['achats', 'Achats', achatsOk]);
+VIEWS.achats = vAchats;
+const eur2 = (n) => Number(n || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const stars = (n) => (n === null || n === undefined ? '—' : `★ ${num(n)}/5`);
+
+/** Champ fournisseur d'un formulaire : liste du référentiel si le profil y a accès, sinon texte libre. */
+const frnField = () => (S.frnOpts ? { k: 'fournisseur_id', label: 'Fournisseur', type: 'select', options: S.frnOpts } : { k: 'fournisseur', label: 'Fournisseur' });
+/** Fournisseurs et contrats proposés dans les listes déroulantes (vides si le profil n'y a pas accès). */
+async function loadFrn() {
+  S.frnOpts = null; S.ctrOpts = null;
+  if (can('eq.w') || can('st.w') || can('ach') || can('journal')) { try { S.frnOpts = (await api('fournisseurs?actif=true')).map((f) => [f.id, f.nom]); } catch { /* ignore */ } }
+  if (can('ach') || can('journal')) { try { S.ctrOpts = (await api('contrats?actif=true')).map((c) => [c.id, c.titre + (c.fournisseur ? ' · ' + c.fournisseur : '')]); } catch { /* ignore */ } }
+}
+/** Liste déroulante avec l'élément courant même s'il est inactif (sinon l'enregistrement l'effacerait). */
+const withCurrent = (opts, id, label) => (opts && id && !opts.some((o) => String(o[0]) === String(id)) ? [...opts, [id, `${label || '#' + id} (inactif)`]] : opts);
+
+async function vAchats() {
+  const f = F.ac; const canW = can('ach');
+  const tabs = seg('ac', 'tab', [['da', 'Demandes d’achat'], ['sug', 'À commander'], ['frn', 'Fournisseurs'], ['ctr', 'Contrats']]);
+  let actions = '', filters = '', body = '';
+  if (f.tab === 'sug') {
+    const rows = await api('achats/suggestions'); S.sug = rows;
+    actions = canW && rows.length ? '<button class="btn" data-act="sug-create">Créer les demandes d’achat</button>' : '';
+    filters = `<span class="small">Articles sous leur seuil d’alerte. Quantité proposée : de quoi revenir à 2 × le seuil, commandes en cours déduites. Une demande est créée par fournisseur et par domaine.</span>`;
+    body = table([
+      ...(canW ? [{ label: 'Commander', h: (r) => `<input type="checkbox" data-sug="${r.id}" checked aria-label="Commander ${esc(r.designation)}">` }] : []),
+      { label: 'Article', h: (r) => `<b>${esc(r.designation)}</b><div class="small">${esc(r.reference)}</div>` }, { label: 'Domaine', h: (r) => badge('domaine', r.domaine) },
+      { label: 'Stock', h: (r) => `<span class="badge b-warn">${num(r.quantite)} ${esc(r.unite)}</span>` }, { label: 'Seuil', h: (r) => num(r.seuil_alerte) },
+      { label: 'Déjà commandé', h: (r) => (r.en_commande ? num(r.en_commande) : '—') }, { label: 'À commander', h: (r) => `<b>${num(r.a_commander)} ${esc(r.unite)}</b>` },
+      { label: 'Fournisseur', h: (r) => esc(r.fournisseur || '—') },
+    ], rows);
+    if (!rows.length) body = '<div class="tablewrap"><div class="empty">Aucun article à réapprovisionner : tous les stocks sont au-dessus de leur seuil.</div></div>';
+  } else if (f.tab === 'frn') {
+    const rows = await api('fournisseurs?' + qs({ q: f.q }));
+    actions = `${can('ref.w') ? '<button class="btn" data-act="frn-new">+ Nouveau fournisseur</button>' : ''}<button class="btn sec" data-act="export" data-t="fournisseurs">⬇ Export CSV</button>`;
+    filters = `${search('ac')}${count('fournisseurs', rows.length, 'fournisseur(s)')}`;
+    body = table([
+      { label: 'Fournisseur', h: (r) => `<b>${esc(r.nom)}</b>${r.actif ? '' : ' <span class="badge b-dark">Inactif</span>'}<div class="small">${esc(r.specialites || '')}</div>` },
+      { label: 'Contact', h: (r) => `${esc(r.contact || '')}<div class="small">${esc([r.telephone, r.email].filter(Boolean).join(' · '))}</div>` },
+      { label: 'Note', h: (r) => `${stars(r.note_moyenne)}${r.nb_evaluations ? ` <span class="small">(${r.nb_evaluations})</span>` : ''}` },
+      { label: 'Contrats actifs', h: (r) => num(r.nb_contrats) },
+    ], rows, (r) => `data-act="frn-open" data-id="${r.id}"`);
+  } else if (f.tab === 'ctr') {
+    const rows = await api('contrats?' + qs({ q: f.q }));
+    actions = `${can('ref.w') ? '<button class="btn" data-act="ctr-new">+ Nouveau contrat</button>' : ''}<button class="btn sec" data-act="export" data-t="contrats">⬇ Export CSV</button>`;
+    filters = `${search('ac')}${count('contrats', rows.length, 'contrat(s)')}`;
+    body = table([
+      { label: 'Contrat', h: (r) => `<b>${esc(r.titre)}</b>${r.actif ? '' : ' <span class="badge b-dark">Inactif</span>'}<div class="small">${esc(r.reference || '')}</div>` },
+      { label: 'Fournisseur', h: (r) => esc(r.fournisseur || '—') }, { label: 'Domaine', h: (r) => (r.domaine ? badge('domaine', r.domaine) : '—') },
+      { label: 'Échéance', h: ctrEch }, { label: 'Délai garanti', h: (r) => (r.sla_delai_h ? num(r.sla_delai_h) + ' h' : '—') },
+      { label: 'Montant annuel', h: (r) => (r.montant_annuel ? eur2(r.montant_annuel) : '—') }, { label: 'Équipements', h: (r) => num(r.nb_equipements) },
+      { label: 'Délais dépassés', h: (r) => (r.sla_depasses ? `<span class="badge b-warn">${r.sla_depasses}</span>` : '—') },
+    ], rows, (r) => `data-act="ctr-open" data-id="${r.id}"`);
+  } else {
+    const rows = await api('achats?' + qs({ statut: f.statut, q: f.q }));
+    actions = `${canW ? '<button class="btn" data-act="da-new">+ Nouvelle demande d’achat</button>' : ''}<button class="btn sec" data-act="export" data-t="achats">⬇ Export CSV</button>`;
+    filters = `${sel('ac', 'statut', L.statutDaFiltre, 'Toutes')}${search('ac')}${count('achats', rows.length, 'demande(s)')}`;
+    body = table([
+      { label: 'N°', h: (r) => `<b>${esc(r.numero)}</b>` }, { label: 'Objet', h: (r) => `${esc(r.objet || '—')} <span class="small">${r.nb_lignes} ligne(s)</span>` },
+      { label: 'Fournisseur', h: (r) => esc(r.fournisseur || '—') }, { label: 'Domaine', h: (r) => badge('domaine', r.domaine) }, { label: 'Statut', h: (r) => badge('statutDa', r.statut) },
+      { label: 'Demandeur', k: 'demandeur' }, { label: 'Montant HT', h: (r) => `${eur2(r.total)}${r.sans_prix ? ' <span class="small">(prix incomplets)</span>' : ''}` }, { label: 'Créée le', h: (r) => fmtDate(r.created_at) },
+    ], rows, (r) => `data-act="da-open" data-id="${r.id}"`);
+  }
+  view(`<div class="pagehead"><h1>Achats</h1>${actions}</div><div class="filters">${tabs}</div>${filters ? `<div class="filters">${filters}</div>` : ''}${body}`);
+}
+const ctrEch = (r) => {
+  if (!r.date_fin) return '—';
+  if (r.expire) return `<span class="badge b-warn">Expiré le ${fmtDate(r.date_fin)}</span>`;
+  return r.jours_restants <= 60 ? `<span class="badge b-amb">${fmtDate(r.date_fin)} · J-${r.jours_restants}</span>` : fmtDate(r.date_fin);
+};
+
+/* --- Demandes d'achat : saisie --- */
+const daRow = (l = {}) => `<tr data-line><td><input class="l-des" aria-label="Désignation" value="${esc(l.designation || '')}"><input type="hidden" class="l-stock" value="${l.stock_id || ''}"></td>
+  <td><input class="l-ref" aria-label="Référence" value="${esc(l.reference || '')}" style="width:100px"></td>
+  <td><input class="l-qte" type="number" min="0.01" step="any" aria-label="Quantité" value="${l.quantite ?? ''}" style="width:80px"></td>
+  <td><input class="l-uni" aria-label="Unité" value="${esc(l.unite || 'u')}" style="width:55px"></td>
+  <td><input class="l-prix" type="number" min="0" step="0.01" aria-label="Prix unitaire HT" value="${l.prix_unitaire ?? ''}" style="width:90px"></td>
+  <td class="l-tot" style="text-align:right;white-space:nowrap"></td><td><button type="button" class="btn sec sm" data-act="da-del-line" aria-label="Supprimer la ligne">✕</button></td></tr>`;
+function daCalc() {
+  let tot = 0, sans = 0, n = 0;
+  document.querySelectorAll('#da-lines tr').forEach((tr, i) => {
+    n++;
+    tr.querySelector('.l-des').setAttribute('aria-label', `Désignation, ligne ${i + 1}`); tr.querySelector('.l-ref').setAttribute('aria-label', `Référence, ligne ${i + 1}`);
+    tr.querySelector('.l-qte').setAttribute('aria-label', `Quantité, ligne ${i + 1}`); tr.querySelector('.l-uni').setAttribute('aria-label', `Unité, ligne ${i + 1}`);
+    tr.querySelector('.l-prix').setAttribute('aria-label', `Prix unitaire HT, ligne ${i + 1}`);
+    const q = parseFloat(tr.querySelector('.l-qte').value.replace(',', '.')), p = parseFloat(tr.querySelector('.l-prix').value.replace(',', '.'));
+    if (Number.isFinite(p) && Number.isFinite(q)) { tr.querySelector('.l-tot').textContent = eur2(q * p); tot += q * p; } else { tr.querySelector('.l-tot').textContent = '—'; if (tr.querySelector('.l-des').value.trim()) sans++; }
+  });
+  const t = $('#da-total'); if (t) t.textContent = `${n} ligne(s) · Total HT : ${eur2(tot)}${sans ? ` · ${sans} ligne(s) sans prix` : ''}`;
+}
+async function daForm(id, preset = {}) {
+  const [da, frn, stk] = await Promise.all([id ? api('achats/' + id) : Promise.resolve(null), api('fournisseurs?actif=true').catch(() => []), api('stocks?limit=2000').catch(() => [])]);
+  S.daStk = new Map(stk.map((s) => [String(s.id), s]));
+  const perim = S.user.perimetre !== 'tous' ? S.user.perimetre : null;
+  const v = da || { domaine: preset.domaine || perim || 'pedagogique', fournisseur_id: preset.fournisseur_id || '', objet: preset.objet || '', notes: '', date_souhaitee: '', lignes: preset.lignes || [{}] };
+  const frnOpt = withCurrent(frn.map((x) => [x.id, x.nom]), v.fournisseur_id, v.fournisseur);
+  const fl = [{ k: 'fournisseur_id', label: 'Fournisseur', type: 'select', options: frnOpt, hint: 'Obligatoire pour passer commande' },
+    { k: 'domaine', label: 'Domaine', type: 'select', req: true, options: perim ? [[perim, L.domaine[perim]]] : entries(L.domaine) },
+    { k: 'objet', label: 'Objet', ph: 'Ex. Réapprovisionnement consommables atelier', full: true }, { k: 'date_souhaitee', label: 'Livraison souhaitée', type: 'date' }, { k: 'notes', label: 'Notes pour l’acheteur', type: 'textarea', full: true }];
+  openModal(`${head(id ? `Modifier ${esc(da.numero)}` : 'Nouvelle demande d’achat')}
+   <form id="daf" novalidate><div class="formgrid">${fl.map((x) => fieldHtml(x, v)).join('')}</div>
+   <h3>Lignes</h3>
+   <div class="filters"><select id="da-stock" aria-label="Article du stock à ajouter"><option value="">Article du stock…</option>${stk.map((s) => `<option value="${s.id}">${esc(s.reference)} · ${esc(s.designation)} (stock ${num(s.quantite)} ${esc(s.unite)})</option>`).join('')}</select>
+   <button type="button" class="btn sec sm" data-act="da-add-stock">+ Ajouter l’article</button><button type="button" class="btn sec sm" data-act="da-add-line">+ Ligne libre</button></div>
+   <div class="tablewrap"><table><thead><tr><th scope="col">Désignation</th><th scope="col">Référence</th><th scope="col">Quantité</th><th scope="col">Unité</th><th scope="col">Prix unitaire HT</th><th scope="col">Montant</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody id="da-lines">${(v.lignes || []).map(daRow).join('')}</tbody></table></div>
+   <p class="small" id="da-total" role="status"></p><div id="ferr" role="alert"></div>
+   <div class="actions"><button type="button" class="btn sec" data-act="close">Annuler</button><button class="btn sec" type="submit" data-soum="0">Enregistrer le brouillon</button>${can('ach') ? '<button class="btn" type="submit" data-soum="1">Enregistrer et soumettre à validation</button>' : ''}</div></form>`, true);
+  daCalc();
+  $('#da-lines').addEventListener('input', daCalc);
+  $('#daf').addEventListener('submit', async (e) => {
+    e.preventDefault(); const soumettre = !!(e.submitter && e.submitter.dataset.soum === '1');
+    const lignes = [...document.querySelectorAll('#da-lines tr')].map((tr) => ({ stock_id: tr.querySelector('.l-stock').value || null, designation: tr.querySelector('.l-des').value, reference: tr.querySelector('.l-ref').value, quantite: tr.querySelector('.l-qte').value, unite: tr.querySelector('.l-uni').value, prix_unitaire: tr.querySelector('.l-prix').value }))
+      .filter((l) => l.designation.trim() || l.quantite !== '' || l.stock_id);
+    const body = { fournisseur_id: $('#f_fournisseur_id').value || null, domaine: $('#f_domaine').value, objet: $('#f_objet').value, date_souhaitee: $('#f_date_souhaitee').value || null, notes: $('#f_notes').value, lignes };
+    const btns = e.target.querySelectorAll('button[type=submit]'); btns.forEach((b) => { b.disabled = true; });
+    try {
+      let r;
+      if (id) { r = await api('achats/' + id, 'PUT', body); if (soumettre) r = await api(`achats/${id}/statut`, 'POST', { statut: 'a_valider' }); }
+      else r = await api('achats', 'POST', { ...body, soumettre });
+      closeModal(); toast(soumettre ? 'Demande soumise à validation' : 'Brouillon enregistré'); await render(); daOpen(r.id);
+    } catch (err) { formErr('#ferr', err.message); btns.forEach((b) => { b.disabled = false; }); }
+  });
+  const first = $('#f_fournisseur_id'); if (first) first.focus();
+}
+
+/* --- Demandes d'achat : fiche et circuit de validation --- */
+async function daOpen(id) {
+  const da = await api('achats/' + id);
+  const v = can('ach.v'), w = can('ach'), mine = da.demandeur_id === S.user.id, st = da.statut, own = w && (mine || v);
+  const recu = ['partielle', 'recue'].includes(st) || da.lignes.some((l) => l.quantite_recue > 0);
+  const btn = (act, label, cls = 'btn sec', extra = '') => `<button class="${cls}" data-act="${act}" data-id="${id}" ${extra}>${label}</button>`;
+  const stBtn = (to, label, cls) => btn('da-statut', label, cls, `data-to="${to}"`);
+  const actions = [
+    own && ['brouillon', 'refusee'].includes(st) ? btn('da-edit', 'Modifier') : '',
+    own && st === 'brouillon' ? stBtn('a_valider', 'Soumettre à validation', 'btn') : '',
+    v && ['brouillon', 'a_valider'].includes(st) ? stBtn('validee', 'Valider', 'btn') : '',
+    v && st === 'a_valider' ? btn('da-refuse', 'Refuser…', 'btn sec') : '',
+    own && st === 'a_valider' ? stBtn('brouillon', 'Repasser en brouillon') : '',
+    v && st === 'validee' ? btn('da-order', 'Marquer comme commandée', 'btn') : '',
+    w && can('st.w') && ['commandee', 'partielle'].includes(st) ? btn('da-recv', 'Réceptionner…', 'btn') : '',
+    (own && ['brouillon', 'a_valider', 'refusee'].includes(st)) || (v && ['validee', 'commandee'].includes(st)) ? btn('da-cancel', 'Annuler la demande', 'btn sec') : '',
+    can('del') && ['brouillon', 'refusee', 'annulee'].includes(st) ? btn('da-del', 'Supprimer', 'btn dng') : '',
+    '<button class="btn sec noprint" data-act="print">Imprimer / PDF</button>',
+  ].filter(Boolean).join('');
+  openModal(`${head(`${esc(da.numero)} · ${esc(da.objet || 'Demande d’achat')}`)}
+   <div>${badge('statutDa', st)} ${badge('domaine', da.domaine)}</div>
+   <dl class="dl"><dt>Fournisseur</dt><dd>${da.fournisseur ? `<b>${esc(da.fournisseur)}</b>${da.fournisseur_email ? ` · <a href="mailto:${esc(da.fournisseur_email)}">${esc(da.fournisseur_email)}</a>` : ''}${da.fournisseur_telephone ? ' · ' + esc(da.fournisseur_telephone) : ''}` : '— (à choisir avant de commander)'}</dd>
+   <dt>Demandeur</dt><dd>${esc(da.demandeur || '—')} · ${fmtDate(da.created_at)}</dd><dt>Livraison souhaitée</dt><dd>${fmtDate(da.date_souhaitee)}</dd>
+   ${da.valideur ? `<dt>${st === 'refusee' ? 'Refusée par' : 'Validée par'}</dt><dd>${esc(da.valideur)} · ${fmtDT(da.valide_le)}</dd>` : ''}${da.motif_refus ? `<dt>Motif du refus</dt><dd>${esc(da.motif_refus)}</dd>` : ''}
+   ${da.numero_commande || da.date_commande ? `<dt>Commande</dt><dd>${esc(da.numero_commande || '—')} · ${fmtDate(da.date_commande)}</dd>` : ''}${da.notes ? `<dt>Notes</dt><dd>${esc(da.notes)}</dd>` : ''}</dl>
+   ${table([{ label: 'Désignation', h: (l) => `<b>${esc(l.designation)}</b><div class="small">${esc(l.reference || '')}</div>` }, { label: 'Quantité', h: (l) => `${num(l.quantite)} ${esc(l.unite)}` },
+     ...(recu ? [{ label: 'Reçu', h: (l) => `${num(l.quantite_recue)} ${esc(l.unite)}` }] : []), { label: 'Prix unitaire HT', h: (l) => (l.prix_unitaire === null ? '—' : eur2(l.prix_unitaire)) },
+     { label: 'Montant HT', h: (l) => (l.prix_unitaire === null ? '—' : eur2(l.quantite * l.prix_unitaire)) }], da.lignes)}
+   <p style="text-align:right;margin:.6rem 0"><b>Total HT : ${eur2(da.total)}</b>${da.sans_prix ? `<br><span class="small">${da.sans_prix} ligne(s) sans prix : total incomplet</span>` : ''}</p>
+   <div class="actions" style="justify-content:flex-start">${actions}</div>`, true);
+}
+/** Quantités reçues par ligne ; les articles du stock sont ajoutés au stock (zone au choix). */
+async function daRecv(id) {
+  const [da, zones] = await Promise.all([api('achats/' + id), api('zones').catch(() => [])]);
+  openModal(`${head(`Réception · ${esc(da.numero)}`)}<p class="small">Indiquez ce qui est arrivé. Les lignes liées à un article du stock augmentent le stock dans la zone choisie.</p>
+   <form id="rcf" novalidate><div class="tablewrap"><table><thead><tr><th scope="col">Désignation</th><th scope="col">Reste à recevoir</th><th scope="col">Reçu maintenant</th><th scope="col">Zone de stockage</th></tr></thead><tbody>${da.lignes.map((l) => {
+    const reste = Math.max(0, l.quantite - l.quantite_recue);
+    return `<tr data-id="${l.id}"><td><b>${esc(l.designation)}</b><div class="small">${esc(l.reference || '')}</div></td><td>${num(reste)} ${esc(l.unite)}</td>
+      <td><input class="r-qte" type="number" min="0" max="${reste}" step="any" value="${reste}" aria-label="Quantité reçue : ${esc(l.designation)}" style="width:90px" ${reste ? '' : 'disabled'}></td>
+      <td>${l.stock_id ? `<select class="r-zone" aria-label="Zone de stockage : ${esc(l.designation)}"><option value="">Zone par défaut / actuelle</option>${zones.filter((z) => z.actif).map((z) => `<option value="${z.id}">${esc(z.nom)}</option>`).join('')}</select>` : '<span class="small">Hors stock</span>'}</td></tr>`;
+  }).join('')}</tbody></table></div><div id="ferr" role="alert"></div>
+   <div class="actions"><button type="button" class="btn sec" data-act="close">Annuler</button><button class="btn" type="submit">Enregistrer la réception</button></div></form>`, true);
+  $('#rcf').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const lignes = [...document.querySelectorAll('#rcf tbody tr')].map((tr) => ({ id: tr.dataset.id, quantite: tr.querySelector('.r-qte').value, zone_id: tr.querySelector('.r-zone') ? tr.querySelector('.r-zone').value : undefined })).filter((l) => Number(l.quantite) > 0);
+    const b = e.target.querySelector('button[type=submit]'); b.disabled = true;
+    try { await api(`achats/${id}/reception`, 'POST', { lignes }); closeModal(); toast('Réception enregistrée'); await render(); daOpen(id); } catch (err) { formErr('#ferr', err.message); b.disabled = false; }
+  });
+}
+
+/* --- Fournisseurs --- */
+async function frnOpen(id) {
+  const d = await api(`fournisseurs/${id}/fiche`); const f = d.fournisseur, s = d.stats;
+  const kp = (val, label, cls = '') => `<div class="kpi ${cls}"><b>${val}</b><span>${esc(label)}</span></div>`;
+  const web = /^https?:\/\//i.test(f.site_web || '') ? `<a href="${esc(f.site_web)}" target="_blank" rel="noopener noreferrer">${esc(f.site_web)}</a>` : esc(f.site_web || '—');
+  openModal(`${head(esc(f.nom))}<div>${f.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Inactif</span>'} ${stars(f.note_moyenne)}${f.nb_evaluations ? ` <span class="small">(${f.nb_evaluations} évaluation(s))</span>` : ''}</div>
+   <dl class="dl"><dt>Contact</dt><dd>${esc(f.contact || '—')}</dd><dt>Téléphone</dt><dd>${f.telephone ? `<a href="tel:${esc(f.telephone.replace(/\s/g, ''))}">${esc(f.telephone)}</a>` : '—'}</dd><dt>E-mail</dt><dd>${f.email ? `<a href="mailto:${esc(f.email)}">${esc(f.email)}</a>` : '—'}</dd>
+   <dt>Adresse</dt><dd>${esc(f.adresse || '—')}</dd><dt>Site web</dt><dd>${web}</dd><dt>Spécialités</dt><dd>${esc(f.specialites || '—')}</dd><dt>Notes</dt><dd>${esc(f.notes || '—')}</dd></dl>
+   <div class="kpis">${kp(num(s.nb), 'Interventions')}${kp(num(s.terminees), 'Terminées')}${kp(s.delai_moyen_h === null ? '—' : num(s.delai_moyen_h) + ' h', 'Délai moyen demande → clôture')}${kp(eur2(s.cout_externe), 'Sous-traitance facturée')}${kp(num(s.sla_depasses), 'Délais de contrat dépassés', s.sla_depasses ? 'warn' : '')}</div>
+   <div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${can('ach') ? `<button class="btn sec" data-act="da-new-frn" data-id="${f.id}">+ Demande d’achat</button>` : ''}${can('ref.w') ? `<button class="btn sec" data-act="frn-edit" data-id="${f.id}">Modifier</button>` : ''}${can('del') ? `<button class="btn dng" data-act="frn-del" data-id="${f.id}">Supprimer</button>` : ''}<button class="btn sec noprint" data-act="print">Imprimer / PDF</button></div>
+   <h3>Contrats de maintenance</h3>${table([{ label: 'Contrat', h: (c) => `<b>${esc(c.titre)}</b><div class="small">${esc(c.reference || '')}</div>` }, { label: 'Échéance', h: ctrEch }, { label: 'Délai garanti', h: (c) => (c.sla_delai_h ? num(c.sla_delai_h) + ' h' : '—') }, { label: 'Équipements', h: (c) => num(c.nb_equipements) }], d.contrats, (c) => `data-act="ctr-open" data-id="${c.id}"`)}
+   <h3 style="margin-top:1rem">Évaluations</h3>
+   ${can('ref.w') || can('ach') ? `<div class="filters noprint"><select id="ev-note" aria-label="Note"><option value="5">5 — Excellent</option><option value="4">4 — Bien</option><option value="3">3 — Correct</option><option value="2">2 — Décevant</option><option value="1">1 — Mauvais</option></select><input id="ev-com" placeholder="Commentaire (facultatif)" aria-label="Commentaire" style="flex:1;min-width:180px"><button class="btn sm" data-act="frn-eval" data-id="${f.id}">Noter</button></div>` : ''}
+   ${table([{ label: 'Date', h: (r) => fmtDT(r.created_at) }, { label: 'Note', h: (r) => `${'★'.repeat(r.note)}${'☆'.repeat(5 - r.note)} <span class="sr">${r.note} sur 5</span>` }, { label: 'Commentaire', k: 'commentaire' }, { label: 'Par', k: 'auteur' },
+     ...(can('del') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="frn-eval-del" data-id="${f.id}" data-ev="${r.id}" aria-label="Supprimer l’évaluation">✕</button>` }] : [])], d.evaluations)}
+   <h3 style="margin-top:1rem">Dernières interventions</h3>${table([{ label: '#', k: 'id' }, { label: 'Date', h: (r) => fmtDate(r.date_demande) }, { label: 'Intervention', h: (r) => `${esc(r.titre)}<div class="small">${esc(r.equipement_code ? r.equipement_code + ' · ' + r.equipement_nom : '')}</div>` }, { label: 'Statut', h: (r) => badge('statutIn', r.statut) }, { label: 'Coût externe', h: (r) => (r.cout_externe ? eur2(r.cout_externe) : '—') }], d.interventions, (r) => `data-act="iv-open" data-id="${r.id}"`)}`, true);
+}
+function frnForm(id) {
+  return (id ? api('fournisseurs/' + id) : Promise.resolve({ actif: true })).then((cur) => formModal({ title: id ? 'Modifier le fournisseur' : 'Nouveau fournisseur', values: cur,
+    fields: [{ k: 'nom', label: 'Nom', req: true, full: true }, { k: 'contact', label: 'Contact' }, { k: 'telephone', label: 'Téléphone', type: 'tel', ac: 'off' }, { k: 'email', label: 'E-mail', type: 'email' }, { k: 'site_web', label: 'Site web', ph: 'https://…' },
+      { k: 'adresse', label: 'Adresse', full: true }, { k: 'specialites', label: 'Spécialités', hint: 'Ex. CVC, électricité, machines-outils', full: true }, { k: 'notes', label: 'Notes', type: 'textarea', full: true }, { k: 'actif', label: 'Fournisseur actif', type: 'checkbox', full: true }],
+    onSubmit: async (d) => { if (id) await api('fournisseurs/' + id, 'PUT', d); else await api('fournisseurs', 'POST', d); await loadFrn(); closeModal(); toast('Enregistré'); render(); } }));
+}
+
+/* --- Contrats de maintenance --- */
+async function ctrOpen(id) {
+  const d = await api(`contrats/${id}/fiche`); const c = d.contrat;
+  openModal(`${head(esc(c.titre))}<div>${c.actif ? '<span class="badge b-ok">Actif</span>' : '<span class="badge b-dark">Inactif</span>'} ${c.domaine ? badge('domaine', c.domaine) : ''} ${ctrEch(c)}${c.sla_depasses ? ` <span class="badge b-warn">${c.sla_depasses} délai(s) dépassé(s)</span>` : ''}</div>
+   <dl class="dl"><dt>Fournisseur</dt><dd>${c.fournisseur_id ? `<button type="button" class="btn sec sm" data-act="frn-open" data-id="${c.fournisseur_id}">${esc(c.fournisseur)}</button>` : '—'}</dd><dt>Référence</dt><dd>${esc(c.reference || '—')}</dd><dt>Périmètre couvert</dt><dd>${esc(c.perimetre || '—')}</dd>
+   <dt>Périodicité</dt><dd>${esc(c.periodicite || '—')}</dd><dt>Période</dt><dd>${fmtDate(c.date_debut)} → ${fmtDate(c.date_fin)}</dd><dt>Délai d’intervention garanti</dt><dd>${c.sla_delai_h ? num(c.sla_delai_h) + ' h (de la demande à la clôture d’une panne)' : '—'}</dd>
+   <dt>Montant annuel</dt><dd>${c.montant_annuel ? eur2(c.montant_annuel) + ' HT' : '—'}</dd><dt>Notes</dt><dd>${esc(c.notes || '—')}</dd></dl>
+   <div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${can('ref.w') ? `<button class="btn sec" data-act="ctr-edit" data-id="${c.id}">Modifier</button><button class="btn sec" data-act="ctr-eq-add" data-id="${c.id}">+ Équipements couverts</button>` : ''}${can('del') ? `<button class="btn dng" data-act="ctr-del" data-id="${c.id}">Supprimer</button>` : ''}<button class="btn sec noprint" data-act="print">Imprimer / PDF</button></div>
+   <h3>Équipements couverts (${d.equipements.length})</h3>${table([{ label: 'Équipement', h: (e) => `<b>${esc(e.code)}</b> ${esc(e.nom)}<div class="small">${esc(e.lieu || '')}</div>` }, { label: 'Statut', h: (e) => badge('statutEq', e.statut) },
+     ...(can('ref.w') ? [{ label: '', h: (e) => `<button class="btn sec sm" data-act="ctr-eq-del" data-id="${c.id}" data-eq="${e.id}" aria-label="Retirer ${esc(e.code)} du contrat">Retirer</button>` }] : [])], d.equipements)}
+   <h3 style="margin-top:1rem">Interventions sur ces équipements</h3>${table([{ label: '#', k: 'id' }, { label: 'Date', h: (r) => fmtDate(r.date_demande) }, { label: 'Intervention', h: (r) => `${esc(r.titre)}<div class="small">${esc(r.equipement_code || '')}</div>` }, { label: 'Type', h: (r) => esc(L.type[r.type]) }, { label: 'Statut', h: (r) => badge('statutIn', r.statut) + (r.sla_depassee ? ' <span class="badge b-warn">Délai dépassé</span>' : '') }], d.interventions, (r) => `data-act="iv-open" data-id="${r.id}"`)}`, true);
+}
+async function ctrForm(id) {
+  const [cur, frn] = await Promise.all([id ? api('contrats/' + id) : Promise.resolve({ actif: true }), api('fournisseurs?actif=true').catch(() => [])]);
+  formModal({ title: id ? 'Modifier le contrat' : 'Nouveau contrat de maintenance', values: cur,
+    fields: [{ k: 'titre', label: 'Intitulé', req: true, full: true }, { k: 'reference', label: 'Référence / n° de contrat' }, { k: 'fournisseur_id', label: 'Fournisseur', type: 'select', options: withCurrent(frn.map((f) => [f.id, f.nom]), cur.fournisseur_id, cur.fournisseur) },
+      { k: 'domaine', label: 'Domaine', type: 'select', options: entries(L.domaine), hint: 'Vide = tous domaines' }, { k: 'periodicite', label: 'Périodicité des visites', list: ['annuelle', 'semestrielle', 'trimestrielle', 'mensuelle'] },
+      { k: 'date_debut', label: 'Début', type: 'date' }, { k: 'date_fin', label: 'Fin / échéance', type: 'date', hint: 'Une alerte est envoyée 60 jours avant' },
+      { k: 'sla_delai_h', label: 'Délai d’intervention garanti (heures)', type: 'number', hint: 'Une panne non clôturée après ce délai est signalée' }, { k: 'montant_annuel', label: 'Montant annuel (€ HT)', type: 'number' },
+      { k: 'perimetre', label: 'Périmètre couvert', hint: 'Ex. chaufferie et CTA du bâtiment B', full: true }, { k: 'notes', label: 'Notes', type: 'textarea', full: true }, { k: 'actif', label: 'Contrat actif', type: 'checkbox', full: true }],
+    onSubmit: async (d) => { if (id) await api('contrats/' + id, 'PUT', d); else await api('contrats', 'POST', d); await loadFrn(); closeModal(); toast('Enregistré'); render(); } });
+}
+async function ctrAddEq(id) {
+  const [rows, d] = await Promise.all([api('equipements?limit=2000'), api(`contrats/${id}/fiche`)]);
+  const have = new Set(d.equipements.map((e) => e.id)); const list = rows.filter((e) => !have.has(e.id));
+  openModal(`${head('Ajouter des équipements au contrat')}<div class="filters"><input id="ce-q" type="search" placeholder="Filtrer…" aria-label="Filtrer les équipements"></div>
+   <div id="ce-list" style="max-height:50vh;overflow:auto">${list.map((e) => `<label class="check-row" data-txt="${esc(`${e.code} ${e.nom} ${e.lieu || ''}`.toLowerCase())}"><input type="checkbox" value="${e.id}"> <b>${esc(e.code)}</b> ${esc(e.nom)} <span class="small">${esc(e.lieu || '')}${e.contrat ? ' · contrat actuel : ' + esc(e.contrat) : ''}</span></label>`).join('') || '<div class="empty">Aucun équipement disponible.</div>'}</div>
+   <div id="ferr" role="alert"></div><div class="actions"><button type="button" class="btn sec" data-act="close">Annuler</button><button type="button" class="btn" data-act="ctr-eq-save" data-id="${id}">Ajouter la sélection</button></div>`, true);
+  $('#ce-q').addEventListener('input', (e) => { const t = e.target.value.trim().toLowerCase(); document.querySelectorAll('#ce-list .check-row').forEach((r) => r.classList.toggle('hidden', !!t && !r.dataset.txt.includes(t))); });
+}
+
+Object.assign(A, {
+  'da-new': () => daForm(null), 'da-edit': (d) => daForm(d.id), 'da-open': (d) => daOpen(d.id),
+  'da-new-frn': (d) => { closeModal(); return daForm(null, { fournisseur_id: d.id }); },
+  'da-add-stock': () => {
+    const s = S.daStk.get($('#da-stock').value); if (!s) return;
+    const sug = Number(s.seuil_alerte) > 0 ? Math.max(1, Math.ceil(2 * Number(s.seuil_alerte) - Number(s.quantite))) : 1;
+    $('#da-lines').insertAdjacentHTML('beforeend', daRow({ stock_id: s.id, designation: s.designation, reference: s.reference, unite: s.unite, quantite: sug, prix_unitaire: s.prix_unitaire })); daCalc();
+  },
+  'da-add-line': () => { $('#da-lines').insertAdjacentHTML('beforeend', daRow({ quantite: 1 })); daCalc(); const r = $('#da-lines tr:last-child .l-des'); if (r) r.focus(); },
+  'da-del-line': (d, el) => { el.closest('tr').remove(); daCalc(); },
+  'da-statut': async (d) => { await api(`achats/${d.id}/statut`, 'POST', { statut: d.to }); toast(`Demande : ${L.statutDa[d.to].toLowerCase()}`); await render(); daOpen(d.id); },
+  'da-refuse': (d) => formModal({ title: 'Refuser la demande d’achat', fields: [{ k: 'motif', label: 'Motif du refus', type: 'textarea', full: true }], submit: 'Refuser', onSubmit: async (x) => { await api(`achats/${d.id}/statut`, 'POST', { statut: 'refusee', motif: x.motif }); closeModal(); toast('Demande refusée'); await render(); daOpen(d.id); } }),
+  'da-order': (d) => formModal({ title: 'Marquer comme commandée', values: { date_commande: ymd(new Date()) }, fields: [{ k: 'numero_commande', label: 'N° de bon de commande' }, { k: 'date_commande', label: 'Date de commande', type: 'date' }], submit: 'Confirmer la commande',
+    onSubmit: async (x) => { await api(`achats/${d.id}/statut`, 'POST', { statut: 'commandee', numero_commande: x.numero_commande, date_commande: x.date_commande }); closeModal(); toast('Demande marquée comme commandée'); await render(); daOpen(d.id); } }),
+  'da-recv': (d) => daRecv(d.id),
+  'da-cancel': async (d) => { if (confirm('Annuler cette demande d’achat ?')) { await api(`achats/${d.id}/statut`, 'POST', { statut: 'annulee' }); toast('Demande annulée'); await render(); daOpen(d.id); } },
+  'da-del': async (d) => { if (askDel('cette demande d’achat')) { await api('achats/' + d.id, 'DELETE'); closeModal(); toast('Supprimée'); render(); } },
+  'sug-create': async () => {
+    const ids = new Set([...document.querySelectorAll('[data-sug]:checked')].map((x) => Number(x.dataset.sug)));
+    const sel = (S.sug || []).filter((r) => ids.has(r.id)); if (!sel.length) return toast('Cochez au moins un article');
+    const groups = new Map(); for (const r of sel) { const k = `${r.fournisseur_id || 0}|${r.domaine}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+    let n = 0;
+    for (const rows of groups.values()) { await api('achats', 'POST', { fournisseur_id: rows[0].fournisseur_id || null, domaine: rows[0].domaine, objet: 'Réapprovisionnement', lignes: rows.map((r) => ({ stock_id: r.id, quantite: r.a_commander })) }); n++; }
+    toast(`${n} demande(s) d’achat créée(s) en brouillon`); F.ac.tab = 'da'; F.ac.statut = 'ouvertes'; render();
+  },
+  'frn-new': () => frnForm(null), 'frn-edit': (d) => frnForm(d.id), 'frn-open': (d) => frnOpen(d.id),
+  'frn-del': async (d) => { if (askDel('ce fournisseur (les fiches qui le citent gardent son nom)')) { await api('fournisseurs/' + d.id, 'DELETE'); await loadFrn(); closeModal(); toast('Supprimé'); render(); } },
+  'frn-eval': async (d) => { await api(`fournisseurs/${d.id}/evaluations`, 'POST', { note: $('#ev-note').value, commentaire: $('#ev-com').value }); toast('Évaluation enregistrée'); frnOpen(d.id); },
+  'frn-eval-del': async (d) => { if (askDel('cette évaluation')) { await api(`fournisseurs/${d.id}/evaluations/${d.ev}`, 'DELETE'); frnOpen(d.id); } },
+  'ctr-new': () => ctrForm(null), 'ctr-edit': (d) => ctrForm(d.id), 'ctr-open': (d) => ctrOpen(d.id),
+  'ctr-del': async (d) => { if (askDel('ce contrat (les équipements ne sont plus rattachés)')) { await api('contrats/' + d.id, 'DELETE'); await loadFrn(); closeModal(); toast('Supprimé'); render(); } },
+  'ctr-eq-add': (d) => ctrAddEq(d.id),
+  'ctr-eq-save': async (d) => {
+    const ids = [...document.querySelectorAll('#ce-list input:checked')].map((x) => Number(x.value)); if (!ids.length) return formErr('#ferr', 'Cochez au moins un équipement');
+    await api(`contrats/${d.id}/equipements`, 'POST', { ajouter: ids }); toast(`${ids.length} équipement(s) rattaché(s)`); ctrOpen(d.id);
+  },
+  'ctr-eq-del': async (d) => { await api(`contrats/${d.id}/equipements`, 'POST', { retirer: [Number(d.eq)] }); toast('Équipement retiré du contrat'); ctrOpen(d.id); },
 });
 
 /* ---------- Démarrage ---------- */

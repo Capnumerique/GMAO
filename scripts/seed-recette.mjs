@@ -32,8 +32,11 @@ async function purge() {
   await q(`DELETE FROM sandboxes WHERE nom LIKE 'REC %'`); // cascade : données des bacs à sable
   await q(`DELETE FROM propositions WHERE user_id IN ${users}`);
   await q(`DELETE FROM interventions WHERE equipement_id IN ${eqs} OR demandeur_id IN ${users} OR titre LIKE 'REC %'`);
+  await q(`DELETE FROM demandes_achat WHERE objet LIKE 'REC %' OR demandeur_id IN ${users}`);
   await q(`DELETE FROM stocks WHERE reference LIKE 'REC-%'`);
   await q(`DELETE FROM equipements WHERE code LIKE 'REC-%'`); // cascade : plans, compteurs, relevés
+  await q(`DELETE FROM contrats WHERE titre LIKE 'REC %'`);
+  await q(`DELETE FROM fournisseurs WHERE nom LIKE 'REC %'`);
   await q(`DELETE FROM lieux WHERE nom LIKE 'REC %'`);
   await q(`DELETE FROM scenarios WHERE titre LIKE 'REC %'`);
   await q(`DELETE FROM modeles_intervention WHERE titre LIKE 'REC %'`);
@@ -202,5 +205,6 @@ const sb = (await call("formateur", "POST", "/sandboxes", { nom: "REC Groupe A",
 await compte("apprenant", "apprenant", "Durand", "Léa", { perimetre: "pedagogique", section: "REC BTS MS 1", sandbox_id: sb });
 await compte("apprenant-prod", "apprenant", "Martin", "Hugo", { perimetre: "pedagogique", section: "REC BTS MS 1" });
 
+console.log("Pour le volet achats / fournisseurs / contrats : node scripts/seed-recette-achats.mjs");
 console.log(`Recette chargée : 10 comptes (@recette.local), 10 équipements, 5 articles, 2 compteurs, 7 plans, ${(await q("SELECT count(*)::int n FROM interventions WHERE titre NOT LIKE 'Demande en double%' AND equipement_id IN (SELECT id FROM equipements WHERE code LIKE 'REC-%')"))[0].n} interventions, 1 scénario, 1 bac à sable.`);
 process.exit(0);

@@ -19,6 +19,14 @@ Ce qui est chargé (tout est repérable : `@recette.local`, `REC-…`, `REC …`
 - 2 compteurs avec relevés, 7 plans (un en retard, un réglementaire en retard, un sur compteur à 15 h du seuil…). Les deux plans en retard sont transformés en interventions dès la première ouverture du tableau de bord (comportement normal : leur échéance repart alors d'une période).
 - 12 interventions dans tous les statuts (urgente avec GPS, en retard, confiée au prestataire, terminées avec pièces / temps / sous-traitance), un modèle, une section avec taux horaire, un budget, un scénario et un bac à sable.
 
+Volet **achats / fournisseurs / contrats** (à lancer ensuite, même principe) :
+
+```powershell
+docker compose cp scripts/seed-recette-achats.mjs api:/app/scripts/seed-recette-achats.mjs
+docker compose exec api node scripts/seed-recette-achats.mjs
+```
+Il ajoute 6 fournisseurs, 3 contrats (un expiré, un qui expire dans 25 jours, une panne de chaudière ouverte depuis 9 h pour un délai garanti de 4 h), des évaluations et 4 demandes d'achat : brouillon (technicien), à valider (formateur), commandée (à réceptionner), refusée. Le `--purge` du premier script retire aussi ce volet.
+
 Site : http://localhost:8080 · E-mails envoyés : http://localhost:8025 (Mailpit).
 
 ## 2. Parcours à tester
@@ -46,6 +54,15 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] Maintenance préventive : plans en retard, réglementaires, « bientôt ».
 - [ ] Saisir un relevé de 1 500 h sur le compresseur → l'intervention « Vidange compresseur » est créée tout de suite.
 - [ ] Relevé inférieur refusé sauf en cochant « Correction ».
+
+**Achats** (compte `pilote`, puis `technicien`, `formateur`, `lecteur`) :
+- [ ] Onglet « À commander » : la courroie apparaît (2 pour un seuil de 3, 4 proposés) ; « Créer les demandes d'achat » crée un brouillon par fournisseur.
+- [ ] Nouvelle demande : ajouter un article du stock (prix et unité repris) et une ligne libre ; total HT calculé ; enregistrer en brouillon puis soumettre.
+- [ ] Circuit : le technicien soumet, le pilote valide (ou refuse avec un motif), marque « commandée » avec un n° de bon de commande, puis **réceptionne** (quantité partielle, puis le reste) : le stock de l'article augmente, la demande passe « partiellement reçue » puis « reçue ». Le technicien ne peut pas valider.
+- [ ] Périmètre : le technicien (bâtiment) ne voit pas la demande du formateur (pédagogie). Imprimer / PDF d'une demande.
+- [ ] Fournisseurs : fiche (statistiques, contrats, interventions), noter un fournisseur, modifier, tenter d'en créer un doublon (casse ignorée).
+- [ ] Contrats : fiche du contrat « chaudière » (« délai dépassé » sur la fuite), ajouter / retirer un équipement, contrat expiré en rouge ; tableau de bord : contrats à échéance, délais dépassés, achats à valider.
+- [ ] Équipement et article : choisir un fournisseur et un contrat dans la liste ; E-mail de test : bloc « Contrats de maintenance à échéance ».
 
 **Stocks** : alerte sur la courroie (2 ≤ 3), entrée / sortie par zone, répartition par zone.
 
