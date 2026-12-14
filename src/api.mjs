@@ -380,6 +380,31 @@ async function autoGenerer() {
   const dus = await q(`SELECT p.id FROM plans_preventifs p WHERE p.actif AND p.sandbox_id IS NULL AND ${DU}`);
   let n = 0;
   for (const d of dus) if (await genererPlan(d.id, null)) n++;
+  await reporterPreventifs().catch(() => {});
+  return n;
+}
+/** Report automatique : un préventif planifié dont la date est atteinte alors que l'équipement est en panne (ou a une intervention curative ouverte)
+ *  est décalé de REPORT_PREVENTIF_JOURS jours (7 par défaut), au plus REPORT_PREVENTIF_MAX fois (3 par défaut). Chaque report est commenté et journalisé.
+ *  Les contrôles réglementaires ne sont jamais reportés (échéance légale). REPORT_PREVENTIF=0 désactive la fonction. */
+export async function reporterPreventifs() {
+  if (process.env.REPORT_PREVENTIF === "0") return 0;
+  const jours = Math.min(60, Math.max(1, parseInt(process.env.REPORT_PREVENTIF_JOURS || "7", 10) || 7));
+  const max = Math.min(10, Math.max(1, parseInt(process.env.REPORT_PREVENTIF_MAX || "3", 10) || 3));
+  const rows = await q(`SELECT i.id, i.date_prevue, i.report_nb, e.code, e.nom AS enom FROM interventions i JOIN equipements e ON e.id=i.equipement_id LEFT JOIN plans_preventifs p ON p.id=i.plan_id
+    WHERE i.sandbox_id IS NULL AND i.type='preventif' AND i.statut='planifiee' AND i.date_prevue <= current_date AND COALESCE(p.reglementaire,false)=false
+      AND (e.statut='en_panne' OR EXISTS (SELECT 1 FROM interventions c WHERE c.equipement_id=i.equipement_id AND c.id<>i.id AND c.type='curatif' AND c.sandbox_id IS NULL AND c.statut IN ('demandee','planifiee','en_cours','attente_pieces')))
+    ORDER BY i.id LIMIT 200`);
+  let n = 0;
+  for (const r of rows) {
+    if (r.report_nb >= max) continue;
+    const u = await q(`UPDATE interventions SET date_prevue_initiale = COALESCE(date_prevue_initiale, date_prevue), date_prevue = current_date + $2::int, report_nb = report_nb + 1
+      WHERE id=$1 AND statut='planifiee' AND date_prevue <= current_date AND report_nb < $3 RETURNING date_prevue, report_nb`, [r.id, jours, max]);
+    if (!u.length) continue;
+    n++;
+    const msg = `Report automatique n°${u[0].report_nb}/${max} : ${r.code} est indisponible (panne ou intervention curative en cours). Nouvelle date prévue : ${fmtD(u[0].date_prevue)}.${u[0].report_nb >= max ? " Limite de reports atteinte : l'intervention sera relancée si elle dépasse encore sa date." : ""}`;
+    await q("INSERT INTO intervention_commentaires (intervention_id, user_id, texte) VALUES ($1,NULL,$2)", [r.id, msg]);
+    await log({ me: null, sb: null }, "report_auto", "interventions", r.id, `préventif reporté au ${fmtD(u[0].date_prevue)} (${r.code} indisponible)`);
+  }
   return n;
 }
 
@@ -554,6 +579,8 @@ async function construireDigest(u, appUrl) {
     add("Relance : plans préventifs dépassés de plus de 7 jours", pdep.map((p) => `${p.titre} — ${p.code} ${p.enom} (échéance ${fmtD(p.prochaine_date)}, ${p.jours} j)`), "#F2A900");
     const att = await q(`SELECT i.titre, e.code, e.nom AS enom, (current_date - i.attente_depuis::date)::int AS jours FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND i.statut='attente_pieces' AND i.attente_depuis < now() - interval '7 days' ${perim} ORDER BY i.attente_depuis LIMIT 20`);
     add("Interventions en attente de pièces depuis plus de 7 jours", att.map((i) => `${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""} (${i.jours} j) : relancer la commande ou le fournisseur`), "#F2A900");
+    const rpt = await q(`SELECT i.titre, i.date_prevue, i.date_prevue_initiale, i.report_nb, e.code, e.nom AS enom FROM interventions i JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND i.type='preventif' AND i.statut='planifiee' AND i.report_nb > 0 ${perim} ORDER BY i.date_prevue LIMIT 20`);
+    add("Préventifs reportés automatiquement (équipement indisponible)", rpt.map((i) => `${i.titre} — ${i.code} ${i.enom} : reporté ${i.report_nb} fois, initialement prévu le ${fmtD(i.date_prevue_initiale)}, maintenant le ${fmtD(i.date_prevue)}`), "#015B7D");
     const stk = await q(`SELECT s.designation, s.reference, s.quantite, s.unite, s.seuil_alerte FROM stocks s WHERE s.sandbox_id IS NULL AND s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte ${permS} ORDER BY s.designation LIMIT 20`);
     const reg = await q(`SELECT p.titre, p.prochaine_date, (p.prochaine_date - current_date)::int AS jours, p.organisme, e.code, e.nom AS enom FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.reglementaire AND p.prochaine_date <= current_date + 30 ${perim} ORDER BY p.prochaine_date LIMIT 20`);
     // Paliers d'urgence : en retard, 7 jours, 15 jours, 30 jours. Chaque palier est un bloc distinct pour que le plus urgent saute aux yeux.
@@ -595,6 +622,7 @@ async function construireDigest(u, appUrl) {
   return { sujet, html, text, n };
 }
 export async function lancerNotifications(appUrl) {
+  await reporterPreventifs().catch(() => {});
   if (!mailOk()) return { envoyes: 0, erreurs: 0, ignore: "Envoi d'e-mails non configuré" };
   const users = await q(`SELECT id, email, nom, prenom, role, perimetre FROM users WHERE actif AND notif AND email LIKE '%@%' AND role IN ('admin','responsable','technicien','pilote','formateur','prestataire')
     AND (expire_le IS NULL OR expire_le >= current_date) ORDER BY id LIMIT 250`);

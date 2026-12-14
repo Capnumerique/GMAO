@@ -847,5 +847,37 @@ ck("récapitulatif : attente de pièces depuis plus de 7 jours", /en attente de 
 r = await call("PUT", `/api/interventions/${v20_iv}`, { statut: "en_cours" }, adm); ck("reprise : date d'attente effacée", r.s === 200 && r.j.attente_depuis === null, r.j);
 r = await call("PUT", `/api/interventions/${v20_iv}`, { statut: "attente_pieces" }, adm); r = await call("PUT", `/api/interventions/${v20_iv}`, { statut: "terminee", duree_heures: 2 }, adm); ck("clôture depuis l'attente", r.s === 200 && r.j.statut === "terminee" && r.j.attente_depuis === null && r.j.date_cloture, r.j);
 
+// --- v21 : report automatique du préventif
+r = await call("POST", "/api/equipements", { nom: "Machine report V21", domaine: "pedagogique", lieu_id: v18_site }, adm); const v21_eq = r.j.id;
+r = await call("POST", "/api/plans", { titre: "Graissage V21", equipement_id: v21_eq, periodicite_jours: 90, prochaine_date: v18_d(60) }, adm); const v21_plan = r.j.id;
+r = await call("POST", "/api/plans", { titre: "Contrôle légal V21", equipement_id: v21_eq, periodicite_jours: 365, prochaine_date: v18_d(60), reglementaire: true }, adm); const v21_reg = r.j.id;
+const v21_mk = async (titre, plan) => { const x = await call("POST", "/api/interventions", { titre, equipement_id: v21_eq, type: "preventif", statut: "planifiee", date_prevue: v18_d(0) }, adm); await v17_tdb.query("UPDATE interventions SET plan_id=$2 WHERE id=$1", [x.j.id, plan]); return x.j.id; };
+const v21_ivP = await v21_mk("Préventif V21", v21_plan), v21_ivR = await v21_mk("Réglementaire V21", v21_reg);
+ck("pas de report tant que l'équipement fonctionne", (await call("GET", "/api/dashboard", null, adm)).s === 200 && (await v17_tdb.query("SELECT report_nb FROM interventions WHERE id=$1", [v21_ivP])).rows[0].report_nb === 0);
+r = await call("POST", "/api/interventions", { titre: "Panne V21", equipement_id: v21_eq, type: "curatif", statut: "en_cours" }, adm); const v21_panne = r.j.id;
+r = await call("GET", "/api/dashboard", null, adm); ck("dashboard", r.s === 200);
+let v21_rows = (await v17_tdb.query("SELECT id, report_nb, date_prevue::text AS dp, date_prevue_initiale::text AS di FROM interventions WHERE id IN ($1,$2) ORDER BY id", [v21_ivP, v21_ivR])).rows;
+ck("préventif reporté de 7 jours, date initiale conservée", v21_rows[0].report_nb === 1 && v21_rows[0].dp === v18_d(7) && v21_rows[0].di === v18_d(0), v21_rows);
+ck("contrôle réglementaire jamais reporté", v21_rows[1].report_nb === 0 && v21_rows[1].dp === v18_d(0), v21_rows);
+r = await call("GET", `/api/interventions/${v21_ivP}/detail`, null, adm); ck("report commenté dans le suivi", r.j.commentaires.some((c) => /Report automatique n°1\/3/.test(c.texte) && c.auteur === null) && r.j.intervention.report_nb === 1, r.j.commentaires);
+r = await call("GET", "/api/journal", null, adm); ck("report journalisé", r.j.some((x) => x.action === "report_auto" && x.entite_id === v21_ivP));
+// pas de nouveau report avant la nouvelle date
+await call("GET", "/api/dashboard", null, adm);
+ck("pas de double report le même jour", (await v17_tdb.query("SELECT report_nb FROM interventions WHERE id=$1", [v21_ivP])).rows[0].report_nb === 1);
+// limite de 3 reports
+for (let k = 0; k < 4; k++) { await v17_tdb.query("UPDATE interventions SET date_prevue = current_date WHERE id=$1", [v21_ivP]); await call("GET", "/api/dashboard", null, adm); }
+v21_rows = (await v17_tdb.query("SELECT report_nb, date_prevue::text AS dp FROM interventions WHERE id=$1", [v21_ivP])).rows;
+ck("limité à 3 reports", v21_rows[0].report_nb === 3 && v21_rows[0].dp === v18_d(0), v21_rows);
+// récapitulatif
+const v21_n = mails.length;
+await v17_tdb.query("UPDATE interventions SET date_prevue = current_date + 7 WHERE id=$1", [v21_ivP]);
+await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } }));
+ck("récapitulatif : préventifs reportés", /Préventifs reportés automatiquement/.test(mails.slice(v21_n).map((x) => x.body.textContent || "").join(" ")));
+// panne résolue : plus de report
+await call("PUT", `/api/interventions/${v21_panne}`, { statut: "terminee", duree_heures: 1 }, adm);
+await v17_tdb.query("UPDATE interventions SET date_prevue = current_date, report_nb = 0 WHERE id=$1", [v21_ivP]);
+await call("GET", "/api/dashboard", null, adm);
+ck("équipement de nouveau disponible : pas de report", (await v17_tdb.query("SELECT report_nb FROM interventions WHERE id=$1", [v21_ivP])).rows[0].report_nb === 0);
+
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);

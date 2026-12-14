@@ -89,6 +89,10 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] Ouvrir une intervention en cours › « Attente de pièces » : le statut change, la fiche propose « Créer une demande d'achat » (objet prérempli). « Reprendre » remet l'intervention en cours.
 - [ ] Tableau de bord : tuile « En attente de pièces ». L'intervention reste comptée parmi les ouvertes et dans les délais de contrat, mais n'est plus relancée comme « en retard ». Le récapitulatif e-mail la signale après 7 jours d'attente.
 
+**Report automatique du préventif** (compte `pilote`)
+- [ ] Un équipement est en panne (intervention curative ouverte) et un préventif planifié arrive à sa date : à l'ouverture du tableau de bord, sa date avance de 7 jours, le badge « Reportée 1 fois » et le commentaire « Automatique » apparaissent sur la fiche. Un contrôle réglementaire sur le même équipement ne bouge pas.
+- [ ] Une fois la panne clôturée, plus de report.
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.
