@@ -1,4 +1,4 @@
--- MARCEL v11 : coûts complets (taux horaire, sous-traitance), budgets, fiche d'achat/garantie, contrôles réglementaires, check-lists, modèles
+-- GMAO Promeo v11 : coûts complets (taux horaire, sous-traitance), budgets, fiche d'achat/garantie, contrôles réglementaires, check-lists, modèles
 CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 INSERT INTO parametres (cle, valeur) VALUES ('taux_horaire_defaut', '45') ON CONFLICT (cle) DO NOTHING;
 ALTER TABLE sections ADD COLUMN IF NOT EXISTS taux_horaire NUMERIC(8,2);

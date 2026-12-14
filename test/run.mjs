@@ -1,11 +1,14 @@
 import { execSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { mkdirSync, mkdtempSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 mkdirSync("dist-test", { recursive: true });
-execSync("node scripts/build.mjs", { stdio: "inherit", env: { ...process.env, DB_SHIM: new URL("./shim.mjs", import.meta.url).pathname, EXTERNAL: "@electric-sql/pglite", OUT: "dist-test/index.mjs" } });
+execSync("node scripts/build.mjs", { stdio: "inherit", env: { ...process.env, DB_SHIM: fileURLToPath(new URL("./shim.mjs", import.meta.url)), EXTERNAL: "@electric-sql/pglite", OUT: "dist-test/index.mjs" } });
 process.env.BREVO_API_KEY = "test-key"; process.env.MAIL_FROM = "marcel@test.fr"; process.env.CRON_TOKEN = "c".repeat(40);
 const mails = []; let mailStatus = 201;
 globalThis.fetch = async (url, opts) => { if (String(url).includes("api.brevo.com")) { mails.push({ url: String(url), headers: opts.headers, body: JSON.parse(opts.body) }); return new Response(mailStatus === 201 ? "{}" : "refusé", { status: mailStatus }); } throw new Error("fetch inattendu " + url); };
-process.env.JWT_SECRET = "x".repeat(40); process.env.SETUP_CODE = "code123"; process.env.DATABASE_URL = "pglite";
+process.env.JWT_SECRET = "x".repeat(40); process.env.SETUP_CODE = "code123"; process.env.DATABASE_URL = "pglite"; process.env.DOCS_DIR = mkdtempSync(join(tmpdir(), "marcel-docs-"));
 const { default: app } = await import(new URL("../dist-test/index.mjs", import.meta.url));
 let pass = 0, failn = 0;
 const ck = (name, cond, extra) => { if (cond) pass++; else { failn++; console.log("FAIL", name, extra !== undefined ? JSON.stringify(extra) : ""); } };
@@ -30,7 +33,7 @@ async function mk(adm, email, role, extra = {}) {
 
 // --- statique & santé
 let r = await call("GET", "/api/health"); ck("health", r.s === 200 && r.j.ok);
-let st = await app.fetch(new Request("https://t.local/")); ck("index servi", st.status === 200 && (await st.text()).includes("MARCEL") && st.headers.get("content-security-policy"));
+let st = await app.fetch(new Request("https://t.local/")); ck("index servi", st.status === 200 && (await st.text()).includes("GMAO Promeo") && st.headers.get("content-security-policy"));
 st = await app.fetch(new Request("https://t.local/app.js")); ck("app.js", st.status === 200 && st.headers.get("content-type").includes("javascript"));
 st = await app.fetch(new Request("https://t.local/e/PED-1")); ck("fallback SPA", st.status === 200);
 st = await app.fetch(new Request("https://t.local/nope.png")); ck("404 asset", st.status === 404);
@@ -336,6 +339,7 @@ let rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom
 rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=x.exe`, pdf, pil.c); ck("extension refusée", rd.status === 400);
 rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=faux.pdf`, Buffer.from("MZ......"), pil.c); ck("faux PDF refusé", rd.status === 400);
 rd = await rawDoc("POST", `/api/documents?entite=equipement&id=${eqD.id}&nom=gros.pdf`, Buffer.concat([pdf, Buffer.alloc(3 * 1024 * 1024)]), pil.c); ck("fichier trop gros refusé", rd.status === 413);
+ck("fichier présent sur le disque", existsSync(join(process.env.DOCS_DIR, String(docId))));
 r = await call("GET", `/api/documents?entite=equipement&id=${eqD.id}`, null, pil.c); ck("liste des documents", r.j.length === 1 && r.j[0].nom === "Notice été.pdf" && r.j[0].taille === pdf.length && r.j[0].contenu === undefined, r.j);
 rd = await app.fetch(new Request(`https://t.local/api/documents/${docId}/fichier`, { headers: { cookie: pil.c } })); const bt = Buffer.from(await rd.arrayBuffer());
 ck("téléchargement", rd.status === 200 && bt.equals(pdf) && /attachment/.test(rd.headers.get("content-disposition")) && rd.headers.get("x-content-type-options") === "nosniff", rd.status);
@@ -346,6 +350,7 @@ r = await call("GET", "/api/interventions", null, pil.c); const ivD = r.j[0];
 if (ivD) { rd = await rawDoc("POST", `/api/documents?entite=intervention&id=${ivD.id}&nom=photo.png`, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]), pil.c); ck("upload sur intervention", rd.status === 201); }
 r = await call("DELETE", `/api/documents/${docId}`, null, ap2); ck("apprenti ne supprime pas", r.s === 403, r.j);
 r = await call("DELETE", `/api/documents/${docId}`, null, pil.c); ck("auteur supprime son document", r.s === 200);
+ck("fichier supprimé du disque avec le document", !existsSync(join(process.env.DOCS_DIR, String(docId))));
 r = await call("GET", `/api/documents?entite=bidon&id=1`, null, pil.c); ck("objet invalide", r.s === 400);
 r = await call("GET", `/api/documents?entite=equipement&id=999999`, null, pil.c); ck("équipement inconnu", r.s === 404);
 r = await call("GET", "/api/zones", null, adm); ck("zones rattachées à Beauvais (migration)", Array.isArray(r.j), 0);
@@ -359,14 +364,14 @@ r = await app.fetch(new Request("https://t.local/api/cron/notifications", { meth
 r = await call("GET", "/api/notifications/statut", null, adm); ck("statut e-mail", r.s === 200 && r.j.configure === true && r.j.expediteur === "marcel@test.fr", r.j);
 r = await call("GET", "/api/notifications/statut", null, pil.c); ck("statut réservé à l'admin", r.s === 403);
 r = await call("POST", "/api/notifications/test", null, adm); ck("e-mail de test", r.s === 200 && r.j.destinataire === "admin@test.fr", r.j);
-const m0 = mails[mails.length - 1]; ck("appel Brevo conforme", m0.url === "https://api.brevo.com/v3/smtp/email" && m0.headers["api-key"] === "test-key" && m0.body.sender.email === "marcel@test.fr" && m0.body.to[0].email === "admin@test.fr" && m0.body.htmlContent.includes("L'équipe MARCEL") && m0.body.textContent.includes("Promeo Formation"), m0.body.sender);
+const m0 = mails[mails.length - 1]; ck("appel Brevo conforme", m0.url === "https://api.brevo.com/v3/smtp/email" && m0.headers["api-key"] === "test-key" && m0.body.sender.email === "marcel@test.fr" && m0.body.to[0].email === "admin@test.fr" && m0.body.htmlContent.includes("L'équipe GMAO Promeo") && m0.body.textContent.includes("Promeo Formation"), m0.body.sender);
 await call("POST", "/api/equipements", { nom: "Pompe <b>test</b>", domaine: "pedagogique" }, adm);
 const eqN = (await call("GET", "/api/equipements", null, adm)).j.find((e) => e.nom.startsWith("Pompe"));
 await call("POST", "/api/interventions", { titre: "Fuite <script>", equipement_id: eqN.id, priorite: "urgente" }, adm);
 const n0 = mails.length;
 r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } })); const cj = await r.json();
 ck("cron avec jeton", r.status === 200 && cj.envoyes >= 1 && cj.erreurs === 0, cj);
-const dmAll = mails.slice(n0), dm = dmAll.filter((x) => !/Bilan de maintenance/.test(x.body.subject)); ck("récapitulatifs envoyés", dm.length === cj.envoyes && dm.every((x) => /^MARCEL · \d+ point/.test(x.body.subject)), dm.map((x) => x.body.subject));
+const dmAll = mails.slice(n0), dm = dmAll.filter((x) => !/Bilan de maintenance/.test(x.body.subject)); ck("récapitulatifs envoyés", dm.length === cj.envoyes && dm.every((x) => /^GMAO Promeo · \d+ point/.test(x.body.subject)), dm.map((x) => x.body.subject));
 ck("aucun envoi aux comptes sans e-mail (apprentis)", dm.every((x) => x.body.to[0].email.includes("@")));
 ck("contenu échappé", dm.every((x) => !x.body.htmlContent.includes("<script>") && !x.body.htmlContent.includes("<b>test</b>")) && dm.some((x) => x.body.htmlContent.includes("Fuite &lt;script&gt;")));
 const adminMail = dm.find((x) => x.body.to[0].email === "admin@test.fr"); ck("admin reçoit les demandes à traiter", adminMail && adminMail.body.htmlContent.includes("Demandes à traiter"));
@@ -466,5 +471,140 @@ r = await call("PUT", "/api/users/1", { role: "pilote" }, adm); ck("no self demo
 r = await call("POST", "/api/equipements", { nom: "À supprimer", domaine: "batiment" }, adm); r = await call("DELETE", "/api/equipements/" + r.j.id, null, adm); ck("admin delete", r.s === 200);
 const bad = await app.fetch(new Request("https://t.local/api/equipements", { method: "POST", headers: { "content-type": "application/json", cookie: pil.c }, body: "{}" })); ck("csrf header", bad.status === 403);
 r = await call("GET", "/api/equipements"); ck("unauth 401", r.s === 401);
+
+// --- import CSV d'équipements
+const imp = [
+  { nom: "Tour import", domaine: "Pédagogique", site: "Site Import", espace: "Atelier Import", categorie: "Usinage import", statut: "En service", criticite: "Haute", date_mise_service: "15/09/2022", prix_achat: "1 250,50" },
+  { nom: "Chaudière import", domaine: "bâtiment", code: "IMP-001" },
+  { nom: "", domaine: "pedagogique" },
+  { nom: "Mauvais statut", domaine: "pedagogique", statut: "cassé" },
+  { nom: "Doublon", domaine: "batiment", code: "IMP-001" },
+  { nom: "Mauvaise date", domaine: "batiment", fin_garantie: "31/02/20xx" },
+  { nom: "Sans domaine" },
+];
+const nAvant = (await call("GET", "/api/equipements", null, adm)).j.length;
+r = await call("POST", "/api/equipements/import", { rows: imp, simuler: true }, adm);
+ck("import simulation", r.s === 200 && r.j.valides === 2 && r.j.erreurs.length === 5 && r.j.crees === 0, r.j);
+ck("import : numéros de ligne", r.j.erreurs.map((e) => e.ligne).join() === "4,5,6,7,8", r.j.erreurs);
+ck("import simulation n'écrit rien", (await call("GET", "/api/equipements", null, adm)).j.length === nAvant);
+r = await call("POST", "/api/equipements/import", { rows: imp, simuler: false }, adm);
+ck("import réel", r.s === 200 && r.j.crees === 2, r.j);
+const apres = (await call("GET", "/api/equipements", null, adm)).j;
+const tI = apres.find((e) => e.nom === "Tour import");
+ck("import : champs, site, espace, catégorie", tI && /^PED-/.test(tI.code) && tI.criticite === "haute" && tI.lieu === "Site Import › Atelier Import" && tI.categorie === "Usinage import" && Number(tI.prix_achat) === 1250.5 && String(tI.date_mise_service).startsWith("2022-09-15"), tI);
+ck("import : code fourni conservé", apres.some((e) => e.code === "IMP-001" && e.domaine === "batiment"));
+r = await call("POST", "/api/equipements/import", { rows: [{ nom: "Autre", domaine: "pedagogique", code: "IMP-001" }], simuler: false }, adm);
+ck("import : code existant refusé", r.s === 200 && r.j.crees === 0 && r.j.erreurs.length === 1, r.j);
+r = await call("POST", "/api/equipements/import", { rows: [{ nom: "X", domaine: "pedagogique" }] }, (await mk(adm, "imp-usr@t.fr", "utilisateur")).c); ck("import interdit sans droit", r.s === 403, [r.s, r.j]);
+r = await call("POST", "/api/equipements/import", { rows: [{ nom: "Hors périmètre", domaine: "pedagogique" }], simuler: false }, tec.c); ck("import respecte le périmètre", r.s === 200 && r.j.crees === 0 && r.j.erreurs.length === 1, r.j);
+// --- pagination des listes
+r = await call("GET", "/api/equipements?limit=2", null, adm);
+ck("pagination : limite et total", r.s === 200 && r.j.length === 2 && Number(r.r.headers.get("x-total-count")) === (await call("GET", "/api/equipements", null, adm)).j.length && Number(r.r.headers.get("x-total-count")) > 2, [r.j.length, r.r.headers.get("x-total-count")]);
+r = await call("GET", "/api/equipements?limit=99999", null, adm); ck("pagination : plafond accepté", r.s === 200 && Number(r.r.headers.get("x-total-count")) === r.j.length);
+r = await call("GET", "/api/equipements?limit=abc", null, adm); ck("pagination : valeur invalide = défaut", r.s === 200 && r.j.length > 2);
+r = await call("GET", "/api/equipements?limit=1&domaine=batiment", null, tec.c); ck("pagination respecte le périmètre", r.s === 200 && Number(r.r.headers.get("x-total-count")) >= 1 && r.j.every((e) => e.domaine === "batiment"));
+r = await call("POST", "/api/equipements/import", { rows: [] }, adm); ck("import vide refusé", r.s === 400);
+r = await call("POST", "/api/equipements/import", { rows: Array.from({ length: 501 }, () => ({ nom: "x", domaine: "batiment" })) }, adm); ck("import limité à 500 lignes", r.s === 400);
+// --- compteurs et préventif conditionnel
+r = await call("POST", "/api/equipements", { nom: "Presse compteurs", domaine: "pedagogique" }, adm); const eqK = r.j.id, eqKCode = r.j.code;
+r = await call("POST", "/api/compteurs", { equipement_id: eqK, nom: "Heures moteur", unite: "h" }, pil.c); ck("compteur créé", r.s === 201 && Number(r.j.valeur) === 0 && r.j.equipement_code === eqKCode, r.j); const cpt = r.j.id;
+r = await call("POST", "/api/compteurs", { equipement_id: eqK, nom: "heures MOTEUR" }, pil.c); ck("compteur : nom unique par équipement", r.s === 409, r.j);
+r = await call("POST", "/api/compteurs", { equipement_id: eqB, nom: "Cycles" }, pil.c); ck("compteur : unité par défaut", r.s === 201 && r.j.unite === "h", r.j); const cptB = r.j.id;
+r = await call("POST", "/api/compteurs", { equipement_id: eqK, nom: "Cycles" }, (await mk(adm, "cpt-usr@t.fr", "utilisateur")).c); ck("compteur interdit sans droit", r.s === 403, r.s);
+r = await call("PUT", "/api/compteurs/" + cpt, { equipement_id: eqB }, pil.c); ck("compteur : pas de changement d'équipement", r.s === 400, r.j);
+r = await call("PUT", "/api/compteurs/" + cpt, { valeur: 99999 }, pil.c); ck("valeur modifiable seulement par relevé", r.s === 400 || Number(r.j?.valeur) === 0, r.j);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: "1000" }, pil.c); ck("relevé initial", r.s === 201 && Number(r.j.compteur.valeur) === 1000 && r.j.generees.length === 0, r.j);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: "abc" }, pil.c); ck("relevé : valeur invalide", r.s === 400);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 900 }, pil.c); ck("relevé inférieur refusé", r.s === 400 && /Correction/.test(r.j.error), r.j);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 1000, date: "2999-01-01" }, pil.c); ck("relevé : date future refusée", r.s === 400, r.j);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 5 }, (await mk(adm, "cpt-usr2@t.fr", "utilisateur")).c); ck("relevé interdit sans droit", r.s === 403, r.s);
+// plans : validations
+r = await call("POST", "/api/plans", { titre: "Rien", equipement_id: eqK }, adm); ck("plan sans déclencheur refusé", r.s === 400, r.j);
+r = await call("POST", "/api/plans", { titre: "Sans seuil", equipement_id: eqK, compteur_id: cpt }, adm); ck("plan : compteur sans seuil refusé", r.s === 400, r.j);
+r = await call("POST", "/api/plans", { titre: "Seuil seul", equipement_id: eqK, seuil_compteur: 100 }, adm); ck("plan : seuil sans compteur refusé", r.s === 400, r.j);
+r = await call("POST", "/api/plans", { titre: "Période seule", equipement_id: eqK, periodicite_jours: 30 }, adm); ck("plan : périodicité sans date refusée", r.s === 400, r.j);
+r = await call("POST", "/api/plans", { titre: "Autre équipement", equipement_id: eqK, compteur_id: cptB, seuil_compteur: 100 }, adm); ck("plan : compteur d'un autre équipement refusé", r.s === 400, r.j);
+r = await call("POST", "/api/plans", { titre: "Réglementaire sur compteur", equipement_id: eqK, compteur_id: cpt, seuil_compteur: 100, reglementaire: true }, adm); ck("plan réglementaire : périodicité obligatoire", r.s === 400, r.j);
+// plan sur compteur seul
+r = await call("POST", "/api/plans", { titre: "Vidange compresseur", equipement_id: eqK, compteur_id: cpt, seuil_compteur: 500, description: "Huile 10W40" }, adm);
+ck("plan sur compteur seul", r.s === 201 && r.j.periodicite_jours === null && r.j.prochaine_date === null && Number(r.j.prochain_compteur) === 1500 && r.j.du === false && r.j.compteur_nom === "Heures moteur", r.j); const plC = r.j.id;
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 1400, note: "Relevé du lundi" }, pil.c); ck("relevé sous le seuil : rien généré", r.s === 201 && r.j.generees.length === 0, r.j);
+r = await call("GET", "/api/plans/" + plC, null, adm); ck("plan pas encore dû", r.j.du === false);
+r = await call("POST", "/api/plans/" + plC + "/generer-dus", null, adm); const noDup = (await call("GET", "/api/interventions?type=preventif", null, adm)).j.filter((x) => x.titre === "Vidange compresseur").length; ck("aucune intervention avant le seuil", noDup === 0, noDup);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 1520 }, pil.c); ck("relevé au-dessus du seuil : intervention générée", r.s === 201 && r.j.generees.length === 1, r.j);
+const ivCpt = (await call("GET", "/api/interventions?type=preventif", null, adm)).j.filter((x) => x.titre === "Vidange compresseur");
+ck("intervention préventive créée avec le motif", ivCpt.length === 1 && ivCpt[0].statut === "planifiee" && /Heures moteur/.test(ivCpt[0].description) && /Huile 10W40/.test(ivCpt[0].description) && ivCpt[0].plan_id === plC && ivCpt[0].date_prevue, ivCpt);
+r = await call("GET", "/api/plans/" + plC, null, adm); ck("seuil suivant recalculé depuis le relevé", Number(r.j.prochain_compteur) === 2020 && r.j.du === false, r.j);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 1530 }, pil.c); ck("pas de doublon au relevé suivant", r.s === 201 && r.j.generees.length === 0);
+r = await call("GET", `/api/compteurs/${cpt}/releves`, null, pil.c); ck("historique des relevés", r.s === 200 && r.j.length === 4 && Number(r.j[0].valeur) === 1530 && r.j.some((x) => x.note === "Relevé du lundi"), r.j.length);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 1500, correction: true }, pil.c); ck("correction d'une erreur de saisie", r.s === 201 && Number(r.j.compteur.valeur) === 1500, r.j);
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 1530 }, pil.c);
+// plan mixte : le premier déclencheur gagne, les deux repartent
+const dans100 = new Date(Date.now() + 100 * 864e5).toISOString().slice(0, 10);
+r = await call("POST", "/api/plans", { titre: "Révision mixte", equipement_id: eqK, periodicite_jours: 365, prochaine_date: dans100, compteur_id: cpt, seuil_compteur: 200, prochain_compteur: 1600 }, adm);
+ck("plan mixte créé", r.s === 201 && Number(r.j.prochain_compteur) === 1600 && String(r.j.prochaine_date).startsWith(dans100.slice(0, 4)) && r.j.du === false, r.j); const plM = r.j.id;
+r = await call("POST", `/api/compteurs/${cpt}/releves`, { valeur: 1650 }, pil.c); ck("plan mixte déclenché par le compteur", r.s === 201 && r.j.generees.length === 1, r.j);
+r = await call("GET", "/api/plans/" + plM, null, adm); ck("plan mixte : calendrier et compteur repartent", Number(r.j.prochain_compteur) === 1850 && String(r.j.prochaine_date).slice(0, 10) > dans100, r.j);
+const ivM = (await call("GET", "/api/interventions?type=preventif", null, adm)).j.find((x) => x.titre === "Révision mixte"); ck("plan mixte : date prévue = aujourd'hui", ivM && String(ivM.date_prevue).slice(0, 10) <= new Date(Date.now() + 864e5).toISOString().slice(0, 10), ivM);
+// modification : changer le seuil recalcule, ne rien changer conserve
+r = await call("PUT", "/api/plans/" + plC, { titre: "Vidange compresseur", actif: true }, adm); ck("plan : modification neutre conserve le seuil", r.s === 200 && Number(r.j.prochain_compteur) === 2020, r.j);
+r = await call("PUT", "/api/plans/" + plC, { seuil_compteur: 100, prochain_compteur: 2020 }, adm); ck("plan : nouveau seuil recalcule l'échéance", r.s === 200 && Number(r.j.prochain_compteur) === 1750 && Number(r.j.seuil_compteur) === 100, r.j);
+r = await call("PUT", "/api/plans/" + plC, { prochain_compteur: 1600 }, adm); ck("plan : échéance compteur saisie à la main", r.s === 200 && Number(r.j.prochain_compteur) === 1600 && r.j.du === true, r.j);
+// génération quotidienne et manuelle d'un plan dû par compteur
+r = await call("POST", "/api/plans/generer-dus", null, adm); ck("génération des plans dus par compteur", r.s === 200 && r.j.generees >= 1, r.j);
+r = await call("GET", "/api/plans/" + plC, null, adm); ck("plan généré : échéance repartie du relevé", Number(r.j.prochain_compteur) === 1750 && r.j.du === false, r.j);
+r = await call("GET", "/api/dashboard", null, adm); ck("tableau de bord : compteur pris en compte", r.s === 200 && Number.isInteger(r.j.kpi.preventif_du) && Array.isArray(r.j.plans), r.j.kpi);
+r = await call("PUT", "/api/plans/" + plC, { compteur_id: null }, adm); ck("plan : retirer le compteur sans calendrier refusé", r.s === 400, r.j);
+// fiche équipement, suppression
+r = await call("GET", `/api/equipements/${eqK}/fiche`, null, adm); ck("fiche équipement : compteurs", r.s === 200 && r.j.compteurs.length === 1 && r.j.compteurs[0].nom === "Heures moteur" && r.j.compteurs[0].nb_plans === 2, r.j.compteurs);
+r = await call("DELETE", "/api/compteurs/" + cpt, null, adm); ck("compteur utilisé : suppression refusée", r.s === 409 && /plan/.test(r.j.error), r.j);
+r = await call("DELETE", "/api/plans/" + plC, null, adm); r = await call("DELETE", "/api/plans/" + plM, null, adm);
+r = await call("DELETE", "/api/compteurs/" + cpt, null, adm); ck("compteur libre : suppression ok", r.s === 200, r.j);
+// bac à sable : clone et scénario avec compteurs
+r = await call("POST", "/api/compteurs", { equipement_id: eqK, nom: "Cycles presse", unite: "cycles" }, adm); const cpt2 = r.j.id;
+await call("POST", `/api/compteurs/${cpt2}/releves`, { valeur: 4000 }, adm);
+r = await call("POST", "/api/plans", { titre: "Graissage presse", equipement_id: eqK, compteur_id: cpt2, seuil_compteur: 1000 }, adm); const plP = r.j.id;
+r = await call("POST", "/api/sandboxes", { nom: "Clone avec compteurs", cloner: true }, adm); ck("bac cloné avec compteurs", r.s === 201, r.j); const sbk = r.j.id;
+r = await call("GET", "/api/compteurs", null, adm, sbk); const kc = r.j.find((k) => k.nom === "Cycles presse"); ck("clone : compteurs copiés", r.s === 200 && r.j.length === 2 && kc && Number(kc.valeur) === 4000 && kc.equipement_id !== eqK, r.j);
+r = await call("GET", "/api/plans", null, adm, sbk); const plK = r.j.find((x) => x.titre === "Graissage presse"); ck("clone : plan relié au compteur du bac", plK && plK.compteur_nom === "Cycles presse" && Number(plK.prochain_compteur) === 5000, r.j);
+r = await call("GET", "/api/compteurs", null, adm); ck("production : compteurs du bac invisibles", r.j.length === 2 && r.j.every((k) => !k.sandbox_id), r.j.length);
+const kSb = (await call("GET", "/api/compteurs", null, adm, sbk)).j.find((k) => k.nom === "Cycles presse").id;
+r = await call("POST", `/api/compteurs/${kSb}/releves`, { valeur: 5200 }, adm, sbk); ck("bac : relevé génère l'intervention du bac", r.s === 201 && r.j.generees.length === 1, r.j);
+r = await call("GET", "/api/interventions?type=preventif", null, adm); ck("production : aucune intervention créée par le bac", !r.j.some((x) => x.titre === "Graissage presse"));
+r = await call("POST", `/api/compteurs/${kSb}/releves`, { valeur: 5300 }, adm); ck("compteur du bac inaccessible depuis la production", r.s === 404, r.s);
+const scC = { equipements: [{ ref: "p1", nom: "Presse TP", domaine: "pedagogique" }], compteurs: [{ equipement: "p1", nom: "Heures", unite: "h", valeur: 100 }], plans: [{ titre: "Vidange presse", equipement: "p1", compteur: "Heures", seuil_compteur: 50 }] };
+r = await call("POST", "/api/scenarios", { titre: "Presse à compteur", contenu: scC }, adm); ck("scénario avec compteur", r.s === 201, r.j);
+r = await call("POST", "/api/sandboxes", { nom: "Presse", scenario_id: r.j.id }, adm); const sbp = r.j.id;
+r = await call("GET", "/api/plans", null, adm, sbp); ck("scénario : plan sur compteur", r.s === 200 && r.j.length === 1 && Number(r.j[0].prochain_compteur) === 150 && r.j[0].periodicite_jours === null, r.j);
+r = await call("POST", "/api/scenarios", { titre: "Plan vide", contenu: { equipements: [{ ref: "q", nom: "Q", domaine: "pedagogique" }], plans: [{ titre: "Vide", equipement: "q" }] } }, adm); r = await call("POST", "/api/sandboxes", { nom: "Plan vide", scenario_id: r.j.id }, adm); ck("scénario : plan sans déclencheur refusé", r.s === 400, r.j);
+r = await call("DELETE", "/api/plans/" + plP, null, adm);
+// ---- v16 : GPS à la déclaration / sur l'équipement, signature du demandeur
+const usrG = await mk(adm, "usrg@t.fr", "utilisateur"), pilG = await mk(adm, "pilg@t.fr", "pilote");
+r = await call("POST", "/api/interventions", { titre: "Demande du pilote", equipement_id: eqK }, pilG.c); const ivO = r.j.id;
+const PNG1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+r = await call("POST", "/api/interventions", { titre: "Fuite d'huile", equipement_id: String(eqK), lat: "49.4295123456", lon: 2.0807, precision_m: "12" }, usrG.c); ck("GPS : demande avec position", r.s === 201 && Number(r.j.lat) === 49.429512 && Number(r.j.lon) === 2.0807 && r.j.precision_m === 12 && r.j.signee === false, r.j); const ivG = r.j.id;
+r = await call("POST", "/api/interventions", { titre: "Sans position", equipement_id: String(eqK) }, usrG.c); ck("GPS : facultatif", r.s === 201 && r.j.lat === null && r.j.precision_m === null, r.j);
+r = await call("POST", "/api/interventions", { titre: "Lat seule", lat: 49.4 }, usrG.c); ck("GPS : latitude seule refusée", r.s === 400, r.j);
+r = await call("POST", "/api/interventions", { titre: "Hors bornes", lat: 91, lon: 2 }, usrG.c); ck("GPS : latitude hors bornes", r.s === 400, r.j);
+r = await call("POST", "/api/interventions", { titre: "Hors bornes", lat: 45, lon: 181 }, usrG.c); ck("GPS : longitude hors bornes", r.s === 400, r.j);
+r = await call("POST", "/api/interventions", { titre: "Texte", lat: "abc", lon: 2 }, usrG.c); ck("GPS : valeur non numérique", r.s === 400, r.j);
+r = await call("PUT", "/api/interventions/" + ivG, { lat: "", lon: "", precision_m: "" }, pilG.c); ck("GPS : position retirée", r.s === 200 && r.j.lat === null && r.j.lon === null && r.j.precision_m === null, r.j);
+r = await call("PUT", "/api/interventions/" + ivG, { lat: 49.43, lon: 2.08, precision_m: 8 }, pilG.c); ck("GPS : pilote ajoute une position", r.s === 200 && r.j.precision_m === 8, r.j);
+r = await call("PUT", "/api/interventions/" + ivG, { lat: 49.43 }, pilG.c); ck("GPS : mise à jour partielle refusée", r.s === 400, r.j);
+r = await call("PUT", "/api/equipements/" + eqK, { lat: 49.4301, lon: 2.0911 }, pilG.c); ck("GPS équipement", r.s === 200 && Number(r.j.lat) === 49.4301 && Number(r.j.lon) === 2.0911, r.j);
+r = await call("PUT", "/api/equipements/" + eqK, { lon: 2.1 }, pilG.c); ck("GPS équipement : longitude seule refusée", r.s === 400, r.j);
+// signature
+r = await call("POST", `/api/interventions/${ivG}/signature`, { image: PNG1 }, usrG.c); ck("signature : nom obligatoire", r.s === 400, r.j);
+r = await call("POST", `/api/interventions/${ivG}/signature`, { signataire: "Marie Dupont", image: "data:image/png;base64,AAAA" }, usrG.c); ck("signature : image non PNG refusée", r.s === 400, r.j);
+r = await call("POST", `/api/interventions/${ivG}/signature`, { signataire: "Marie Dupont", image: "data:image/jpeg;base64,/9j/4AAQ" }, usrG.c); ck("signature : format refusé", r.s === 400, r.j);
+r = await call("POST", `/api/interventions/${ivG}/signature`, { signataire: "Marie Dupont", image: "data:image/png;base64," + "A".repeat(210000) }, usrG.c); ck("signature : trop volumineuse", r.s === 400, r.j);
+r = await call("POST", `/api/interventions/${ivO}/signature`, { signataire: "Intrus", image: PNG1 }, usrG.c); ck("signature : seulement le demandeur", r.s === 403, r.j);
+r = await call("POST", `/api/interventions/${ivG}/signature`, { signataire: "Marie Dupont", image: PNG1 }, usrG.c); ck("signature : demandeur signe", r.s === 201, r.j);
+r = await call("POST", `/api/interventions/${ivG}/signature`, { signataire: "Autre", image: PNG1 }, usrG.c); ck("signature : non modifiable", r.s === 409, r.j);
+r = await call("POST", `/api/interventions/${ivG}/signature`, { signataire: "Pilote", image: PNG1 }, pilG.c); ck("signature : pas d'écrasement par un pilote", r.s === 409, r.j);
+r = await call("GET", `/api/interventions/${ivG}/detail`, null, usrG.c); ck("signature : dans le détail", r.s === 200 && r.j.signature && r.j.signature.signataire === "Marie Dupont" && r.j.signature.image === PNG1 && r.j.intervention.signee === true, r.j.signature);
+r = await call("GET", "/api/interventions", null, pilG.c); const lg = r.j.find((x) => x.id === ivG); ck("signature : listes légères (indicateur sans image)", lg && lg.signee === true && !("image" in lg) && !JSON.stringify(r.j).includes("iVBOR"), lg);
+r = await call("POST", `/api/interventions/${ivO}/signature`, { signataire: "Pilote", image: PNG1 }, pilG.c); ck("signature : pilote signe pour une demande", r.s === 201, r.j);
+r = await call("DELETE", "/api/interventions/" + ivG, null, adm); ck("signature : supprimée avec l'intervention", r.s === 200, r.j);
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);

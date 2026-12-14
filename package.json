@@ -1,7 +1,7 @@
 {
-  "name": "marcel-gmao",
+  "name": "gmao-promeo",
   "version": "1.0.0",
-  "description": "MARCEL — GMAO (Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux)",
+  "description": "GMAO Promeo — gestion de maintenance des équipements pédagogiques et des bâtiments",
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node test/run.mjs",
@@ -11,9 +11,10 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.0",
     "bcryptjs": "^3.0.3",
     "jose": "^6.2.13",
+    "nodemailer": "^10.6.2",
+    "pg": "^8.23.1",
     "qrcode-generator": "^2.0.4"
   },
   "private": true,

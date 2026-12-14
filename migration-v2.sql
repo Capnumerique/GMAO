@@ -1,4 +1,4 @@
--- MARCEL v2 : profils étendus, périmètre, bacs à sable pédagogiques, verrouillage de connexion
+-- GMAO Promeo v2 : profils étendus, périmètre, bacs à sable pédagogiques, verrouillage de connexion
 CREATE TABLE sandboxes (id SERIAL PRIMARY KEY, nom TEXT NOT NULL, description TEXT, formateur_id INT REFERENCES users(id) ON DELETE SET NULL, actif BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE scenarios (id SERIAL PRIMARY KEY, titre TEXT NOT NULL, description TEXT, consignes TEXT, niveau TEXT, auteur_id INT REFERENCES users(id) ON DELETE SET NULL, contenu JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 ALTER TABLE users DROP CONSTRAINT users_role_check;

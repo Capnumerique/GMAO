@@ -1,14 +1,22 @@
-// MARCEL — API (portable : Request -> Response). Aucune dépendance à un hébergeur.
-import { neon } from "@neondatabase/serverless";
+// GMAO Promeo — API (portable : Request -> Response). Aucune dépendance à un hébergeur.
+import { query as q } from "./db.mjs";
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
+import { putFile, getFile, removeFiles, purgeOrphans } from "./files.mjs";
+import { sendMail, mailConf, mailOk } from "./mail.mjs";
+
+/** Supprime des documents en base ET leurs fichiers. `where` est un fragment SQL interne (jamais une saisie). */
+async function deleteDocuments(where, params) {
+  const rows = await q(`DELETE FROM documents WHERE ${where} RETURNING id, sur_disque`, params);
+  await removeFiles(rows.filter((r) => r.sur_disque).map((r) => r.id));
+}
+export async function cleanOrphanFiles() { return purgeOrphans((await q("SELECT id FROM documents WHERE sur_disque")).map((r) => r.id)); }
 
 const env = (k) => globalThis.process?.env?.[k];
-let _sql;
-const q = async (text, params = []) => {
-  _sql ||= neon(env("DATABASE_URL"));
-  return await _sql.query(text, params);
-};
+
+// Gardes pour les rares valeurs interpolées dans du SQL (identifiants internes, périmètre) : refus net si inattendu.
+const N = (v) => { const n = Number(v); if (!Number.isSafeInteger(n)) throw new Error("entier attendu dans une requête"); return n; };
+const PERIM = (p) => { if (p !== "batiment" && p !== "pedagogique") throw new Error("périmètre invalide"); return p; };
 const secret = () => new TextEncoder().encode(env("JWT_SECRET"));
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -43,13 +51,19 @@ const BASE_CAPS = {
 };
 const SANDBOX_CAPS = ["eq.w", "st.w", "iv.w", "iv.c", "pl.w", "del"];
 
+// Plan préventif « dû » : échéance calendaire dépassée OU compteur ayant atteint le seuil (alias de la table : p).
+const CPT_VAL = "(SELECT c0.valeur FROM compteurs c0 WHERE c0.id=p.compteur_id)";
+const DU = `COALESCE(p.prochaine_date <= current_date OR (p.compteur_id IS NOT NULL AND p.prochain_compteur IS NOT NULL AND p.prochain_compteur <= ${CPT_VAL}), false)`;
+// « Bientôt » : échéance dans 14 jours, ou compteur à moins de 10 % du seuil de l'échéance.
+const BIENTOT = `COALESCE(p.prochaine_date <= current_date + 14 OR (p.compteur_id IS NOT NULL AND p.prochain_compteur IS NOT NULL AND p.prochain_compteur - ${CPT_VAL} <= p.seuil_compteur * 0.1), false)`;
+
 // ---------------------------------------------------------------- Ressources
 const RES = {
   equipements: {
     table: "equipements", alias: "e", key: "eq", sb: true,
     select: `SELECT e.*, (SELECT nom FROM sections WHERE id=e.section_id) AS section, (e.fin_garantie IS NOT NULL AND e.fin_garantie >= current_date) AS sous_garantie, c.nom AS categorie, COALESCE(pl.nom || ' › ' || l.nom, l.nom) AS lieu, COALESCE(pl.nom, l.nom) AS site, ${NAME("u")} AS responsable`,
     from: `FROM equipements e LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id LEFT JOIN users u ON u.id=e.responsable_id`,
-    fields: { code: "text", nom: "text", domaine: "text", categorie_id: "int", lieu_id: "int", marque: "text", modele: "text", numero_serie: "text", date_mise_service: "date", statut: "text", criticite: "text", responsable_id: "int", notes: "text", date_achat: "date", prix_achat: "num", fournisseur: "text", fin_garantie: "date", contrat_maintenance: "text", section_id: "int" },
+    fields: { code: "text", nom: "text", domaine: "text", categorie_id: "int", lieu_id: "int", marque: "text", modele: "text", numero_serie: "text", date_mise_service: "date", statut: "text", criticite: "text", responsable_id: "int", notes: "text", date_achat: "date", prix_achat: "num", fournisseur: "text", fin_garantie: "date", contrat_maintenance: "text", section_id: "int", lat: "num", lon: "num" },
     required: ["nom", "domaine"],
     filters: { domaine: "e.domaine", statut: "e.statut", categorie_id: "e.categorie_id", lieu_id: "e.lieu_id", criticite: "e.criticite" },
     search: ["e.nom", "e.code", "e.marque", "e.modele", "e.numero_serie"],
@@ -67,9 +81,9 @@ const RES = {
   },
   interventions: {
     table: "interventions", alias: "i", key: "iv", sb: true,
-    select: `SELECT i.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, ${NAME("d")} AS demandeur, ${NAME("a")} AS assigne, (i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date) AS en_retard`,
+    select: `SELECT i.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, ${NAME("d")} AS demandeur, ${NAME("a")} AS assigne, (i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date) AS en_retard, EXISTS(SELECT 1 FROM interventions_signatures sg WHERE sg.intervention_id=i.id) AS signee`,
     from: `FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id LEFT JOIN users d ON d.id=i.demandeur_id LEFT JOIN users a ON a.id=i.assigne_id`,
-    fields: { titre: "text", description: "text", type: "text", priorite: "text", statut: "text", equipement_id: "int", assigne_id: "int", date_prevue: "date", duree_heures: "num", commentaire_cloture: "text", cout_externe: "num", prestataire: "text", heures_apprenants: "num", checklist: "json" },
+    fields: { titre: "text", description: "text", type: "text", priorite: "text", statut: "text", equipement_id: "int", assigne_id: "int", date_prevue: "date", duree_heures: "num", commentaire_cloture: "text", cout_externe: "num", prestataire: "text", heures_apprenants: "num", checklist: "json", lat: "num", lon: "num", precision_m: "int" },
     required: ["titre"],
     filters: { statut: "i.statut", type: "i.type", priorite: "i.priorite", equipement_id: "i.equipement_id", assigne_id: "i.assigne_id", domaine: "e.domaine" },
     search: ["i.titre", "i.description", "e.nom", "e.code"],
@@ -77,13 +91,23 @@ const RES = {
   },
   plans: {
     table: "plans_preventifs", alias: "p", key: "pl", sb: true,
-    select: `SELECT p.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, ${NAME("a")} AS assigne, (p.actif AND p.prochaine_date <= current_date) AS du`,
-    from: `FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id LEFT JOIN users a ON a.id=p.assigne_id`,
-    fields: { titre: "text", description: "text", equipement_id: "int", periodicite_jours: "int", prochaine_date: "date", assigne_id: "int", actif: "bool", reglementaire: "bool", organisme: "text", checklist: "json" },
-    required: ["titre", "equipement_id", "periodicite_jours", "prochaine_date"],
+    select: `SELECT p.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, ${NAME("a")} AS assigne, (p.actif AND ${DU}) AS du, cpt.nom AS compteur_nom, cpt.unite AS compteur_unite, cpt.valeur AS compteur_valeur`,
+    from: `FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id LEFT JOIN users a ON a.id=p.assigne_id LEFT JOIN compteurs cpt ON cpt.id=p.compteur_id`,
+    fields: { titre: "text", description: "text", equipement_id: "int", periodicite_jours: "int", prochaine_date: "date", assigne_id: "int", actif: "bool", reglementaire: "bool", organisme: "text", checklist: "json", compteur_id: "int", seuil_compteur: "num", prochain_compteur: "num" },
+    required: ["titre", "equipement_id"],
     filters: { equipement_id: "p.equipement_id", actif: "p.actif", domaine: "e.domaine", reglementaire: "p.reglementaire" },
     search: ["p.titre", "e.nom", "e.code"],
     order: "p.prochaine_date", write: "pl.w", del: "pl.w", domcol: "e.domaine",
+  },
+  compteurs: {
+    table: "compteurs", alias: "k", key: "cp", sb: true,
+    select: `SELECT k.*, e.code AS equipement_code, e.nom AS equipement_nom, e.domaine AS domaine, (SELECT count(*)::int FROM plans_preventifs pp WHERE pp.compteur_id=k.id AND pp.actif) AS nb_plans`,
+    from: `FROM compteurs k JOIN equipements e ON e.id=k.equipement_id`,
+    fields: { equipement_id: "int", nom: "text", unite: "text", actif: "bool", notes: "text" },
+    required: ["equipement_id", "nom"],
+    filters: { equipement_id: "k.equipement_id", actif: "k.actif", domaine: "e.domaine" },
+    search: ["k.nom", "e.nom", "e.code"],
+    order: "e.code, k.nom", write: "eq.w", del: "del", domcol: "e.domaine",
   },
   lieux: {
     table: "lieux", alias: "l", key: "ref",
@@ -100,7 +124,7 @@ const RES = {
 };
 
 // ---------------------------------------------------------------- Contexte & périmètre
-const sbw = (alias, sb) => (sb ? `${alias}.sandbox_id=${sb}` : `${alias}.sandbox_id IS NULL`);
+const sbw = (alias, sb) => (sb ? `${alias}.sandbox_id=${N(sb)}` : `${alias}.sandbox_id IS NULL`);
 
 /** Fragments WHERE (sandbox + périmètre + restrictions prestataire) pour une ressource. */
 function scopeOf(ctx, a) {
@@ -108,10 +132,10 @@ function scopeOf(ctx, a) {
   const out = [];
   if (d.sb) out.push(sbw(d.alias, ctx.sb));
   const per = ctx.me.perimetre;
-  if (per !== "tous") out.push(d.domNull ? `(${d.domcol}='${per}' OR ${d.domNull})` : `${d.domcol}='${per}'`);
+  if (per !== "tous") out.push(d.domNull ? `(${d.domcol}='${PERIM(per)}' OR ${d.domNull})` : `${d.domcol}='${PERIM(per)}'`);
   if (ctx.me.role === "prestataire") {
-    if (a === "interventions") out.push(`i.assigne_id=${ctx.me.id}`);
-    else if (a === "equipements") out.push(`e.id IN (SELECT equipement_id FROM interventions WHERE assigne_id=${ctx.me.id} AND equipement_id IS NOT NULL)`);
+    if (a === "interventions") out.push(`i.assigne_id=${N(ctx.me.id)}`);
+    else if (a === "equipements") out.push(`e.id IN (SELECT equipement_id FROM interventions WHERE assigne_id=${N(ctx.me.id)} AND equipement_id IS NOT NULL)`);
     else out.push("FALSE");
   }
   return out;
@@ -139,7 +163,8 @@ async function log(ctx, action, entite, entiteId, detail) {
 function coerce(def, body, partial, only) {
   const cols = [], vals = [];
   for (const [f, t] of Object.entries(def.fields)) {
-    if (!(f in body) || (only && !only.includes(f))) continue;
+    // Champ absent ou `undefined` (corps reconstruit côté serveur) : on laisse la valeur par défaut de la base.
+    if (!(f in body) || body[f] === undefined || (only && !only.includes(f))) continue;
     let v = body[f];
     if (v === "" || v === undefined) v = null;
     if (v !== null) {
@@ -220,6 +245,17 @@ async function coutRows(where) {
     FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN sections sec ON sec.id=e.section_id
     LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id ${where ? where + " AND" : "WHERE"} i.statut<>'annulee' ORDER BY d LIMIT 50000`, [await tauxDefaut()]);
 }
+// Cache court (30 s) des lignes de coûts : le calcul porte sur toutes les interventions et bloque le serveur. Vidé à chaque écriture.
+const coutCache = new Map();
+async function coutRowsCache(where) {
+  const k = where || "";
+  const hit = coutCache.get(k);
+  if (hit && Date.now() - hit.t < 30_000) return hit.rows;
+  const rows = await coutRows(where);
+  if (coutCache.size > 50) coutCache.clear();
+  coutCache.set(k, { t: Date.now(), rows });
+  return rows;
+}
 const r2 = (n) => Math.round(n * 100) / 100;
 function agregerCouts(rows, annee, budgets = []) {
   const yr = rows.filter((r) => new Date(r.d).getFullYear() === annee);
@@ -246,20 +282,78 @@ async function figerTaux(id) {
 
 // ---------------------------------------------------------------- Préventif
 async function genererPlan(planId, userId) {
-  const p = (await q("SELECT * FROM plans_preventifs WHERE id=$1 AND actif", [planId]))[0];
+  const p = (await q("SELECT *, (prochaine_date <= current_date) AS par_date FROM plans_preventifs WHERE id=$1 AND actif", [planId]))[0];
   if (!p) return null;
-  // « réservation » atomique : évite les doublons si deux requêtes génèrent en même temps
-  const claim = await q("UPDATE plans_preventifs SET prochaine_date = GREATEST(prochaine_date, current_date) + periodicite_jours WHERE id=$1 AND prochaine_date=$2 RETURNING id", [p.id, p.prochaine_date]);
+  const cpt = p.compteur_id ? (await q("SELECT nom, unite, valeur FROM compteurs WHERE id=$1", [p.compteur_id]))[0] : null;
+  const parCompteur = !!(cpt && p.prochain_compteur !== null && Number(p.prochain_compteur) <= Number(cpt.valeur));
+  const parDate = p.par_date === true;
+  // « réservation » atomique : évite les doublons si deux requêtes génèrent en même temps.
+  // Les deux échéances (calendrier et compteur) repartent d'aujourd'hui / de la valeur actuelle du compteur.
+  const claim = await q(
+    `UPDATE plans_preventifs SET
+       prochaine_date = CASE WHEN periodicite_jours IS NULL THEN NULL ELSE GREATEST(COALESCE(prochaine_date, current_date), current_date) + periodicite_jours END,
+       prochain_compteur = CASE WHEN compteur_id IS NULL OR seuil_compteur IS NULL THEN NULL ELSE GREATEST(COALESCE(prochain_compteur, $3::numeric), $3::numeric) + seuil_compteur END
+     WHERE id=$1 AND prochaine_date IS NOT DISTINCT FROM $2::date AND prochain_compteur IS NOT DISTINCT FROM $4::numeric RETURNING id`,
+    [p.id, p.prochaine_date, cpt ? cpt.valeur : 0, p.prochain_compteur]);
   if (!claim.length) return null;
+  let desc = p.description;
+  if (parCompteur && !parDate) desc = [`Déclenché par le compteur « ${cpt.nom} » : ${Number(cpt.valeur)} ${cpt.unite} (seuil ${Number(p.prochain_compteur)} ${cpt.unite}).`, p.description].filter(Boolean).join("\n\n");
   const rows = await q(
     `INSERT INTO interventions (titre, description, type, priorite, statut, equipement_id, demandeur_id, assigne_id, date_prevue, plan_id, sandbox_id, checklist)
-     VALUES ($1,$2,'preventif','normale','planifiee',$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-    [p.titre, p.description, p.equipement_id, userId, p.assigne_id, p.prochaine_date, p.id, p.sandbox_id, Array.isArray(p.checklist) && p.checklist.length ? JSON.stringify(p.checklist.map((x) => ({ t: x.t, ok: false }))) : null]);
+     VALUES ($1,$2,'preventif','normale','planifiee',$3,$4,$5,COALESCE($6::date, current_date),$7,$8,$9) RETURNING id`,
+    [p.titre, desc, p.equipement_id, userId, p.assigne_id, parCompteur && !parDate ? null : p.prochaine_date, p.id, p.sandbox_id, Array.isArray(p.checklist) && p.checklist.length ? JSON.stringify(p.checklist.map((x) => ({ t: x.t, ok: false }))) : null]);
   return rows[0].id;
+}
+/** Valide les déclencheurs d'un plan (calendrier et/ou compteur) et calcule le prochain seuil. `cur` : ligne existante (modification) ou null. */
+async function preparerPlan(ctx, cols, vals, cur) {
+  const has2 = (f) => cols.includes(f);
+  const get = (f) => (has2(f) ? vals[cols.indexOf(f)] : cur ? cur[f] : null);
+  const set = (f, v) => { const i = cols.indexOf(f); if (i >= 0) vals[i] = v; else { cols.push(f); vals.push(v); } };
+  const nul = (v) => v === null || v === undefined;
+  const per = get("periodicite_jours"), date = get("prochaine_date"), cid = get("compteur_id"), seuil = get("seuil_compteur");
+  if (!nul(per) && Number(per) <= 0) fail(400, "La périodicité doit être d'au moins 1 jour");
+  if (nul(per) !== nul(date)) fail(400, "Périodicité et prochaine échéance vont ensemble (laissez les deux vides pour un plan basé uniquement sur un compteur)");
+  if (!nul(seuil) && !(Number(seuil) > 0)) fail(400, "Le seuil du compteur doit être supérieur à 0");
+  if (nul(cid) !== nul(seuil)) fail(400, "Compteur et seuil vont ensemble : choisissez les deux, ou aucun");
+  if (nul(per) && nul(cid)) fail(400, "Indiquez une périodicité en jours et/ou un compteur avec son seuil");
+  if (get("reglementaire") && nul(per)) fail(400, "Un contrôle réglementaire doit avoir une périodicité en jours (échéance légale)");
+  if (nul(cid)) { set("compteur_id", null); set("seuil_compteur", null); set("prochain_compteur", null); return; }
+  const k = await getOne(ctx, "compteurs", Number(cid));
+  if (!k) fail(400, "Compteur introuvable");
+  if (Number(k.equipement_id) !== Number(get("equipement_id"))) fail(400, "Ce compteur n'appartient pas à l'équipement du plan");
+  const prochain = get("prochain_compteur");
+  const explicite = has2("prochain_compteur") && !nul(prochain) && (!cur || Number(prochain) !== Number(cur.prochain_compteur));
+  const change = !cur || Number(cid) !== Number(cur.compteur_id) || Number(seuil) !== Number(cur.seuil_compteur);
+  if (explicite) { if (!(Number(prochain) >= 0)) fail(400, "Prochain seuil invalide"); set("prochain_compteur", Number(prochain)); }
+  else if (change || nul(prochain)) set("prochain_compteur", Number(k.valeur) + Number(seuil));
+}
+/** Nom de compteur unique par équipement ; unité par défaut « h ». */
+/** Position GPS : latitude et longitude vont ensemble, dans les bornes, arrondies à 6 décimales (~10 cm) ; précision effacée si pas de position. */
+function checkGeo(cols, vals) {
+  const i = cols.indexOf("lat"), j = cols.indexOf("lon"), k = cols.indexOf("precision_m");
+  if (i < 0 && j < 0) { if (k >= 0) { cols.splice(k, 1); vals.splice(k, 1); } return; }
+  if (i < 0 || j < 0) fail(400, "La latitude et la longitude vont ensemble");
+  const la = vals[i], lo = vals[j];
+  if ((la === null) !== (lo === null)) fail(400, "La latitude et la longitude vont ensemble");
+  if (la !== null) {
+    if (la < -90 || la > 90) fail(400, "Latitude invalide (entre −90 et 90)");
+    if (lo < -180 || lo > 180) fail(400, "Longitude invalide (entre −180 et 180)");
+    vals[i] = Math.round(la * 1e6) / 1e6; vals[j] = Math.round(lo * 1e6) / 1e6;
+  }
+  if (k >= 0 && (la === null || vals[k] === null)) vals[k] = null;
+  if (k >= 0 && vals[k] !== null && vals[k] < 0) fail(400, "Précision invalide");
+}
+async function preparerCompteur(ctx, cols, vals, cur) {
+  const get = (f) => (cols.includes(f) ? vals[cols.indexOf(f)] : cur ? cur[f] : null);
+  if (!cur && !cols.includes("unite")) { cols.push("unite"); vals.push("h"); }
+  const iu = cols.indexOf("unite"); if (iu >= 0 && vals[iu] === null) vals[iu] = "h";
+  if (cur && cols.includes("equipement_id") && Number(get("equipement_id")) !== Number(cur.equipement_id)) fail(400, "Un compteur ne peut pas changer d'équipement");
+  const dup = await q("SELECT 1 FROM compteurs WHERE equipement_id=$1 AND lower(nom)=lower($2) AND sandbox_id IS NOT DISTINCT FROM $3 AND id<>$4", [get("equipement_id"), get("nom"), ctx.sb || null, cur ? cur.id : 0]);
+  if (dup.length) fail(409, "Cet équipement a déjà un compteur de ce nom");
 }
 /** Génération quotidienne automatique (production), déclenchée à l'ouverture du tableau de bord. */
 async function autoGenerer() {
-  const dus = await q("SELECT id FROM plans_preventifs WHERE actif AND sandbox_id IS NULL AND prochaine_date <= current_date");
+  const dus = await q(`SELECT p.id FROM plans_preventifs p WHERE p.actif AND p.sandbox_id IS NULL AND ${DU}`);
   let n = 0;
   for (const d of dus) if (await genererPlan(d.id, null)) n++;
   return n;
@@ -304,11 +398,22 @@ async function deployContenu(sbId, c) {
       VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $7::int IS NULL THEN NULL ELSE current_date + $7::int END,$8)`,
       [iv.titre, s(iv.description), iv.type || "curatif", iv.priorite || "normale", iv.statut || "demandee", map[iv.equipement] ?? null, Number.isFinite(Number(iv.date_prevue_jours)) && iv.date_prevue_jours !== null && iv.date_prevue_jours !== undefined ? Math.trunc(Number(iv.date_prevue_jours)) : null, sbId]);
   }
+  const cptMap = {};
+  for (const k of lim(c.compteurs)) {
+    const eq = map[k.equipement];
+    if (!k.nom || !eq) fail(400, "Scénario invalide : compteur incomplet (nom, équipement)");
+    const r = await q("INSERT INTO compteurs (equipement_id,nom,unite,valeur,derniere_date,sandbox_id) VALUES ($1,$2,$3,$4,current_date,$5) RETURNING id", [eq, String(k.nom).slice(0, 80), s(k.unite) || "h", Math.max(0, Number(k.valeur) || 0), sbId]);
+    cptMap[`${k.equipement}|${k.nom}`] = r[0].id;
+  }
   for (const p of lim(c.plans)) {
     const eq = map[p.equipement];
-    if (!p.titre || !eq || !(Number(p.periodicite_jours) > 0)) fail(400, "Scénario invalide : plan incomplet (titre, équipement, périodicité)");
-    await q(`INSERT INTO plans_preventifs (titre,description,equipement_id,periodicite_jours,prochaine_date,sandbox_id)
-      VALUES ($1,$2,$3,$4,current_date + $5::int,$6)`, [p.titre, s(p.description), eq, Math.trunc(Number(p.periodicite_jours)), Math.trunc(Number(p.prochaine_date_jours)) || 0, sbId]);
+    const cal = Number(p.periodicite_jours) > 0, seuil = Number(p.seuil_compteur) > 0;
+    const cid = seuil ? cptMap[`${p.equipement}|${p.compteur}`] : null;
+    if (!p.titre || !eq || (!cal && !(seuil && cid))) fail(400, "Scénario invalide : plan incomplet (titre, équipement, périodicité ou compteur)");
+    const cv = cid ? Number((await q("SELECT valeur FROM compteurs WHERE id=$1", [cid]))[0].valeur) : null;
+    await q(`INSERT INTO plans_preventifs (titre,description,equipement_id,periodicite_jours,prochaine_date,compteur_id,seuil_compteur,prochain_compteur,sandbox_id)
+      VALUES ($1,$2,$3,$4,CASE WHEN $4::int IS NULL THEN NULL ELSE current_date + $5::int END,$6,$7,$8,$9)`,
+    [p.titre, s(p.description), eq, cal ? Math.trunc(Number(p.periodicite_jours)) : null, Math.trunc(Number(p.prochaine_date_jours)) || 0, cid, cid ? Number(p.seuil_compteur) : null, cid ? cv + Number(p.seuil_compteur) + (Number(p.prochain_compteur_delta) || 0) : null, sbId]);
   }
 }
 async function cloneProduction(sbId, perimetre) {
@@ -320,9 +425,14 @@ async function cloneProduction(sbId, perimetre) {
   await q(`INSERT INTO stock_niveaux (stock_id, zone_id, quantite) SELECT ns.id, n.zone_id, n.quantite FROM stock_niveaux n
     JOIN stocks os ON os.id=n.stock_id AND os.sandbox_id IS NULL${dom.replace("domaine", "os.domaine")}
     JOIN stocks ns ON ns.reference=os.reference AND ns.sandbox_id=$1`, [sbId]);
-  await q(`INSERT INTO plans_preventifs (titre,description,equipement_id,periodicite_jours,prochaine_date,actif,sandbox_id)
-    SELECT p.titre,p.description,ne.id,p.periodicite_jours,p.prochaine_date,p.actif,$1 FROM plans_preventifs p
-    JOIN equipements oe ON oe.id=p.equipement_id JOIN equipements ne ON ne.code=oe.code AND ne.sandbox_id=$1 WHERE p.sandbox_id IS NULL`, [sbId]);
+  await q(`INSERT INTO compteurs (equipement_id,nom,unite,valeur,derniere_date,actif,notes,sandbox_id)
+    SELECT ne.id,k.nom,k.unite,k.valeur,k.derniere_date,k.actif,k.notes,$1 FROM compteurs k
+    JOIN equipements oe ON oe.id=k.equipement_id JOIN equipements ne ON ne.code=oe.code AND ne.sandbox_id=$1 WHERE k.sandbox_id IS NULL`, [sbId]);
+  await q(`INSERT INTO plans_preventifs (titre,description,equipement_id,periodicite_jours,prochaine_date,actif,compteur_id,seuil_compteur,prochain_compteur,sandbox_id)
+    SELECT p.titre,p.description,ne.id,p.periodicite_jours,p.prochaine_date,p.actif,nk.id,p.seuil_compteur,p.prochain_compteur,$1 FROM plans_preventifs p
+    JOIN equipements oe ON oe.id=p.equipement_id JOIN equipements ne ON ne.code=oe.code AND ne.sandbox_id=$1
+    LEFT JOIN compteurs ok ON ok.id=p.compteur_id LEFT JOIN compteurs nk ON nk.equipement_id=ne.id AND nk.sandbox_id=$1 AND nk.nom=ok.nom
+    WHERE p.sandbox_id IS NULL`, [sbId]);
 }
 async function fillSandbox(sb, perimetre) {
   if (sb.scenario_id) {
@@ -332,8 +442,8 @@ async function fillSandbox(sb, perimetre) {
   if (sb.cloner) await cloneProduction(sb.id, perimetre);
 }
 async function wipeSandbox(id) {
-  await q("DELETE FROM documents WHERE sandbox_id=$1", [id]);
-  for (const t of ["interventions", "plans_preventifs", "stocks", "equipements"]) await q(`DELETE FROM ${t} WHERE sandbox_id=$1`, [id]);
+  await deleteDocuments("sandbox_id=$1", [id]);
+  for (const t of ["interventions", "plans_preventifs", "compteurs", "stocks", "equipements"]) await q(`DELETE FROM ${t} WHERE sandbox_id=$1`, [id]);
 }
 async function mySandbox(ctx, id) {
   const sb = (await q("SELECT * FROM sandboxes WHERE id=$1", [id]))[0];
@@ -372,8 +482,9 @@ const DOC_EXT = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", j
   dwg: "application/octet-stream", dxf: "application/octet-stream", stp: "application/octet-stream", step: "application/octet-stream" };
 const STORAGE_LIMIT = (Number(process.env.STORAGE_LIMIT_MB) || 512) * 1024 * 1024;
 async function stockageInfo() {
-  const db = Number((await q("SELECT pg_database_size(current_database())::bigint AS n"))[0].n);
-  const dd = (await q("SELECT count(*)::int AS n, COALESCE(sum(taille),0)::bigint AS t FROM documents"))[0];
+  const dbSize = Number((await q("SELECT pg_database_size(current_database())::bigint AS n"))[0].n);
+  const dd = (await q("SELECT count(*)::int AS n, COALESCE(sum(taille),0)::bigint AS t, COALESCE(sum(taille) FILTER (WHERE sur_disque),0)::bigint AS d FROM documents"))[0];
+  const db = dbSize + Number(dd.d); // base + fichiers sur le volume
   return { utilise: db, limite: STORAGE_LIMIT, documents: Number(dd.n), documents_octets: Number(dd.t), pct: Math.round((db / STORAGE_LIMIT) * 1000) / 10 };
 }
 const MAX_PROJETS = 5;
@@ -387,24 +498,17 @@ async function ownSection(ctx, nom) {
   if (!r.length) fail(403, "Vous n'êtes pas le formateur référent de cette section");
 }
 
-// ---------------------------------------------------------------- Notifications e-mail (Brevo)
-const mailConf = () => ({ key: process.env.BREVO_API_KEY || "", from: process.env.MAIL_FROM || "", name: process.env.MAIL_FROM_NAME || "MARCEL · Promeo" });
-const mailOk = () => { const c = mailConf(); return !!(c.key && c.from); };
+// ---------------------------------------------------------------- Notifications e-mail (SMTP, voir mail.mjs)
 const escH = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const SIGNATURE_TXT = "L'équipe MARCEL\nMaintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux\nPromeo Formation · site de Beauvais\n\nMessage automatique, merci de ne pas y répondre. Pour ne plus recevoir ce récapitulatif : menu « Notifications » dans MARCEL.";
+const SIGNATURE_TXT = "L'équipe GMAO Promeo\nPromeo Formation · site de Beauvais\n\nMessage automatique, merci de ne pas y répondre. Pour ne plus recevoir ce récapitulatif : menu « Notifications » dans GMAO Promeo.";
 const signatureHtml = () => `<table role="presentation" style="margin-top:28px;border-top:3px solid #015B7D;padding-top:14px;width:100%"><tr><td style="font-family:Arial,sans-serif;font-size:13px;color:#4A4A49;line-height:1.5">
-  <b style="color:#015B7D;font-size:15px">L'équipe MARCEL</b><br>Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux<br>Promeo Formation · site de Beauvais<br>
-  <span style="font-size:11px;color:#7C7C7B">Message automatique, merci de ne pas y répondre. Pour ne plus recevoir ce récapitulatif : menu « Notifications » dans MARCEL.</span></td></tr></table>`;
-async function envoyerMail({ to, nom, sujet, html, text }) {
-  const c = mailConf(); if (!mailOk()) fail(503, "Envoi d'e-mails non configuré (clé Brevo et expéditeur manquants)");
-  let res;
-  try {
-    res = await fetch("https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": c.key, "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ sender: { name: c.name, email: c.from }, to: [{ email: to, name: nom || undefined }], subject: sujet, htmlContent: html, textContent: text }) });
-  } catch (e) { fail(502, "Service d'envoi injoignable : " + e.message); }
-  if (!res.ok) { const t = await res.text().catch(() => ""); fail(502, `Le service d'envoi a refusé le message (${res.status}) ${t.slice(0, 160)}`); }
+  <b style="color:#015B7D;font-size:15px">L'équipe GMAO Promeo</b><br>Promeo Formation · site de Beauvais<br>
+  <span style="font-size:11px;color:#7C7C7B">Message automatique, merci de ne pas y répondre. Pour ne plus recevoir ce récapitulatif : menu « Notifications » dans GMAO Promeo.</span></td></tr></table>`;
+async function envoyerMail(m) {
+  if (!mailOk()) fail(503, "Envoi d'e-mails non configuré (serveur SMTP et expéditeur manquants)");
+  try { await sendMail(m); } catch (e) { fail(e.status || 502, e.message); }
 }
-const fmtD = (d) => { const x = String(d || "").slice(0, 10); return x ? x.split("-").reverse().join("/") : ""; };
+const fmtD = (d) => { const x = d instanceof Date ? d.toISOString().slice(0, 10) : String(d || "").slice(0, 10); return x ? x.split("-").reverse().join("/") : ""; };
 async function construireDigest(u, appUrl) {
   const perim = u.perimetre === "tous" ? "" : `AND e.domaine='${u.perimetre === "batiment" ? "batiment" : "pedagogique"}'`;
   const permS = u.perimetre === "tous" ? "" : `AND s.domaine='${u.perimetre === "batiment" ? "batiment" : "pedagogique"}'`;
@@ -413,14 +517,20 @@ async function construireDigest(u, appUrl) {
   const mes = await q(`SELECT i.id, i.titre, i.statut, i.date_prevue, e.code, e.nom AS enom, (i.date_prevue IS NOT NULL AND i.date_prevue < current_date) AS retard FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id
     WHERE i.sandbox_id IS NULL AND i.assigne_id=$1 AND i.statut IN ('demandee','planifiee','en_cours') ORDER BY i.date_prevue NULLS LAST, i.id LIMIT 20`, [u.id]);
   add("Interventions qui vous sont assignées", mes.map((i) => `${i.retard ? "⚠ En retard · " : ""}${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""}${i.date_prevue ? " (prévue le " + fmtD(i.date_prevue) + ")" : ""}`), "#E3051A");
-  const pl = await q(`SELECT p.titre, p.prochaine_date, e.code, e.nom AS enom FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.assigne_id=$1 AND p.prochaine_date <= current_date + 7 ORDER BY p.prochaine_date LIMIT 20`, [u.id]);
-  add("Maintenance préventive à réaliser (7 jours)", pl.map((p) => `${p.titre} — ${p.code} ${p.enom} (échéance ${fmtD(p.prochaine_date)})`));
+  const pl = await q(`SELECT p.titre, p.prochaine_date, e.code, e.nom AS enom, (p.prochaine_date IS NULL OR p.prochaine_date > current_date + 7) AS par_compteur FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.assigne_id=$1 AND (p.prochaine_date <= current_date + 7 OR (p.compteur_id IS NOT NULL AND p.prochain_compteur IS NOT NULL AND p.prochain_compteur <= ${CPT_VAL})) ORDER BY p.prochaine_date NULLS FIRST LIMIT 20`, [u.id]);
+  add("Maintenance préventive à réaliser (7 jours)", pl.map((p) => `${p.titre} — ${p.code} ${p.enom} (${p.par_compteur ? "seuil du compteur atteint" : "échéance " + fmtD(p.prochaine_date)})`));
   if (["admin", "responsable", "technicien", "pilote"].includes(u.role)) {
     const dem = await q(`SELECT i.titre, e.code, e.nom AS enom, i.priorite FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND i.statut='demandee' AND i.assigne_id IS NULL ${perim} ORDER BY i.id LIMIT 20`);
     add("Demandes à traiter (non assignées)", dem.map((i) => `${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""}${i.priorite === "urgente" || i.priorite === "haute" ? " · priorité " + i.priorite : ""}`), "#0EA3DD");
+    // Relance : interventions en retard (toutes, assignées ou non) et plans préventifs dépassés, avec l'ancienneté du retard.
+    const ret = await q(`SELECT i.titre, i.date_prevue, e.code, e.nom AS enom, ${NAME("a")} AS assigne, (current_date - i.date_prevue)::int AS jours FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id LEFT JOIN users a ON a.id=i.assigne_id
+      WHERE i.sandbox_id IS NULL AND i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date ${perim} ORDER BY i.date_prevue LIMIT 20`);
+    add("Relance : interventions en retard", ret.map((i) => `${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""} · prévue le ${fmtD(i.date_prevue)} (${i.jours} j de retard${i.assigne ? ", assignée à " + i.assigne : ", non assignée"})`), "#E3051A");
+    const pdep = await q(`SELECT p.titre, p.prochaine_date, e.code, e.nom AS enom, (current_date - p.prochaine_date)::int AS jours FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND NOT p.reglementaire AND p.prochaine_date < current_date - 7 ${perim} ORDER BY p.prochaine_date LIMIT 20`);
+    add("Relance : plans préventifs dépassés de plus de 7 jours", pdep.map((p) => `${p.titre} — ${p.code} ${p.enom} (échéance ${fmtD(p.prochaine_date)}, ${p.jours} j)`), "#F2A900");
     const stk = await q(`SELECT s.designation, s.reference, s.quantite, s.unite, s.seuil_alerte FROM stocks s WHERE s.sandbox_id IS NULL AND s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte ${permS} ORDER BY s.designation LIMIT 20`);
-    const reg = await q(`SELECT p.titre, p.prochaine_date, p.organisme, e.code, e.nom AS enom FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.reglementaire AND p.prochaine_date <= current_date + 30 ${perim} ORDER BY p.prochaine_date LIMIT 20`);
-    add("Contrôles réglementaires à échéance (30 jours)", reg.map((x) => `${String(x.prochaine_date).slice(0, 10) < new Date().toISOString().slice(0, 10) ? "⚠ En retard · " : ""}${x.titre}${x.organisme ? " (" + x.organisme + ")" : ""} — ${x.code} ${x.enom} (échéance ${fmtD(x.prochaine_date)})`), "#E3051A");
+    const reg = await q(`SELECT p.titre, p.prochaine_date, (p.prochaine_date - current_date)::int AS jours, p.organisme, e.code, e.nom AS enom FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.reglementaire AND p.prochaine_date <= current_date + 30 ${perim} ORDER BY p.prochaine_date LIMIT 20`);
+    add("Contrôles réglementaires à échéance (30 jours)", reg.map((x) => `${String(x.prochaine_date).slice(0, 10) < new Date().toISOString().slice(0, 10) ? "⚠ En retard · " : ""}${x.titre}${x.organisme ? " (" + x.organisme + ")" : ""} — ${x.code} ${x.enom} (échéance ${fmtD(x.prochaine_date)}${[30, 15, 7, 3, 1, 0].includes(x.jours) ? " · J-" + x.jours : ""})`), "#E3051A");
     const gar = await q(`SELECT e.code, e.nom AS enom, e.fin_garantie FROM equipements e WHERE e.sandbox_id IS NULL AND e.fin_garantie BETWEEN current_date AND current_date + 60 ${perim} ORDER BY e.fin_garantie LIMIT 20`);
     add("Garanties qui se terminent (60 jours)", gar.map((x) => `${x.code} ${x.enom} — fin de garantie le ${fmtD(x.fin_garantie)} : faites constater les défauts avant cette date`), "#F2A900");
     add("Stocks sous le seuil d'alerte", stk.map((x) => `${x.designation} (${x.reference}) : ${Number(x.quantite)} ${x.unite} pour un seuil de ${Number(x.seuil_alerte)}`), "#014560");
@@ -432,16 +542,16 @@ async function construireDigest(u, appUrl) {
   }
   if (!n) return null;
   const date = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Paris" });
-  const sujet = `MARCEL · ${n} point${n > 1 ? "s" : ""} à traiter — ${date}`;
+  const sujet = `GMAO Promeo · ${n} point${n > 1 ? "s" : ""} à traiter — ${date}`;
   const html = `<div style="background:#EAF0F4;padding:20px 0"><table role="presentation" style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;overflow:hidden;font-family:Arial,sans-serif;width:100%"><tr><td style="background:#015B7D;color:#fff;padding:18px 24px">
-    <div style="font-size:24px;font-weight:bold;letter-spacing:1px">MARCEL</div><div style="font-size:12px;opacity:.85">Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux</div></td></tr>
+    <div style="font-size:24px;font-weight:bold;letter-spacing:1px">GMAO Promeo</div><div style="font-size:12px;opacity:.85">Gestion de maintenance des équipements pédagogiques et des bâtiments</div></td></tr>
     <tr><td style="padding:22px 24px;color:#181818;font-size:14px;line-height:1.5"><p style="margin:0 0 14px">Bonjour ${escH(u.prenom || u.nom)}, voici votre récapitulatif du ${escH(date)}.</p>
     ${blocs.map((b) => `<h3 style="margin:18px 0 6px;font-size:15px;color:${b.couleur};border-left:4px solid ${b.couleur};padding-left:8px">${escH(b.titre)}</h3><ul style="margin:0;padding-left:20px">${b.lignes.map((l) => `<li style="margin:3px 0">${escH(l)}</li>`).join("")}</ul>`).join("")}
-    <p style="margin:22px 0 0"><a href="${escH(appUrl)}" style="background:#015B7D;color:#fff;text-decoration:none;padding:10px 20px;border-radius:20px;font-weight:bold;display:inline-block">Ouvrir MARCEL</a></p>${signatureHtml()}</td></tr></table></div>`;
-  const text = `Bonjour ${u.prenom || u.nom},\n\n${blocs.map((b) => `${b.titre}\n${b.lignes.map((l) => " - " + l).join("\n")}`).join("\n\n")}\n\nOuvrir MARCEL : ${appUrl}\n\n${SIGNATURE_TXT}`;
+    <p style="margin:22px 0 0"><a href="${escH(appUrl)}" style="background:#015B7D;color:#fff;text-decoration:none;padding:10px 20px;border-radius:20px;font-weight:bold;display:inline-block">Ouvrir GMAO Promeo</a></p>${signatureHtml()}</td></tr></table></div>`;
+  const text = `Bonjour ${u.prenom || u.nom},\n\n${blocs.map((b) => `${b.titre}\n${b.lignes.map((l) => " - " + l).join("\n")}`).join("\n\n")}\n\nOuvrir GMAO Promeo : ${appUrl}\n\n${SIGNATURE_TXT}`;
   return { sujet, html, text, n };
 }
-async function lancerNotifications(appUrl) {
+export async function lancerNotifications(appUrl) {
   if (!mailOk()) return { envoyes: 0, erreurs: 0, ignore: "Envoi d'e-mails non configuré" };
   const users = await q(`SELECT id, email, nom, prenom, role, perimetre FROM users WHERE actif AND notif AND email LIKE '%@%' AND role IN ('admin','responsable','technicien','pilote','formateur','prestataire')
     AND (expire_le IS NULL OR expire_le >= current_date) ORDER BY id LIMIT 250`);
@@ -464,7 +574,7 @@ const MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet
 async function rapportMensuel(appUrl, force = false) {
   const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Paris" }));
   if (!force && now.getDate() > 5) return { envoye: false, raison: "hors période" };
-  const dejaFait = Number((await q("SELECT count(*)::int AS n FROM notifications_log WHERE sujet LIKE 'MARCEL · Bilan%' AND statut='envoye' AND created_at >= date_trunc('month', now())"))[0].n);
+  const dejaFait = Number((await q("SELECT count(*)::int AS n FROM notifications_log WHERE (sujet LIKE 'GMAO Promeo · Bilan%' OR sujet LIKE 'MARCEL · Bilan%') AND statut='envoye' AND created_at >= date_trunc('month', now())"))[0].n);
   if (dejaFait && !force) return { envoye: false, raison: "déjà envoyé" };
   const prec = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const rows = await coutRows("WHERE i.sandbox_id IS NULL");
@@ -475,10 +585,10 @@ async function rapportMensuel(appUrl, force = false) {
     ...an.par_site.slice(0, 6).map((x) => `Site ${x.label} : ${eur(x.total)} sur l'année`), ...an.budgets.filter((b) => b.pct !== null).map((b) => `Budget ${b.site || "global"}${b.section ? " / " + b.section : ""} : ${eur(b.realise)} sur ${eur(b.montant)} (${b.pct} %)${b.pct >= 100 ? " — DÉPASSÉ" : b.pct >= 80 ? " — à surveiller" : ""}`)];
   const dest = await q("SELECT id, email, nom, prenom FROM users WHERE actif AND notif AND role='admin' AND email LIKE '%@%' ORDER BY id LIMIT 20");
   const titre = `Bilan de maintenance — ${MOIS_FR[prec.getMonth()]} ${prec.getFullYear()}`;
-  const sujet = `MARCEL · ${titre}`;
+  const sujet = `GMAO Promeo · ${titre}`;
   let n = 0;
   for (const u of dest) {
-    const html = `<div style="background:#EAF0F4;padding:20px 0"><table role="presentation" style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;overflow:hidden;font-family:Arial,sans-serif;width:100%"><tr><td style="background:#015B7D;color:#fff;padding:18px 24px"><div style="font-size:24px;font-weight:bold;letter-spacing:1px">MARCEL</div><div style="font-size:12px;opacity:.85">${escH(titre)}</div></td></tr><tr><td style="padding:22px 24px;color:#181818;font-size:14px;line-height:1.5"><p style="margin:0 0 10px">Bonjour ${escH(u.prenom || u.nom)}, voici le bilan financier de la maintenance.</p><ul style="margin:0;padding-left:20px">${lignes.map((l) => `<li style="margin:4px 0">${escH(l)}</li>`).join("")}</ul><p style="margin:18px 0 0;font-size:12px;color:#4A4A49">Le coût des pièces utilise le prix unitaire actuel ; les heures sont valorisées au taux horaire en vigueur lors de la clôture.</p><p style="margin:18px 0 0"><a href="${escH(appUrl)}#/couts" style="background:#015B7D;color:#fff;text-decoration:none;padding:10px 20px;border-radius:20px;font-weight:bold;display:inline-block">Voir le détail</a></p>${signatureHtml()}</td></tr></table></div>`;
+    const html = `<div style="background:#EAF0F4;padding:20px 0"><table role="presentation" style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;overflow:hidden;font-family:Arial,sans-serif;width:100%"><tr><td style="background:#015B7D;color:#fff;padding:18px 24px"><div style="font-size:24px;font-weight:bold;letter-spacing:1px">GMAO Promeo</div><div style="font-size:12px;opacity:.85">${escH(titre)}</div></td></tr><tr><td style="padding:22px 24px;color:#181818;font-size:14px;line-height:1.5"><p style="margin:0 0 10px">Bonjour ${escH(u.prenom || u.nom)}, voici le bilan financier de la maintenance.</p><ul style="margin:0;padding-left:20px">${lignes.map((l) => `<li style="margin:4px 0">${escH(l)}</li>`).join("")}</ul><p style="margin:18px 0 0;font-size:12px;color:#4A4A49">Le coût des pièces utilise le prix unitaire actuel ; les heures sont valorisées au taux horaire en vigueur lors de la clôture.</p><p style="margin:18px 0 0"><a href="${escH(appUrl)}#/couts" style="background:#015B7D;color:#fff;text-decoration:none;padding:10px 20px;border-radius:20px;font-weight:bold;display:inline-block">Voir le détail</a></p>${signatureHtml()}</td></tr></table></div>`;
     try { await envoyerMail({ to: u.email, nom: `${u.prenom || ""} ${u.nom}`.trim(), sujet, html, text: `${titre}\n\n${lignes.map((l) => " - " + l).join("\n")}\n\n${appUrl}\n\n${SIGNATURE_TXT}` }); await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut) VALUES ($1,$2,$3,$4,'envoye')", [u.id, u.email, sujet, lignes.length]); n++; }
     catch (e) { await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut, erreur) VALUES ($1,$2,$3,$4,'erreur',$5)", [u.id, u.email, sujet, lignes.length, String(e.message || e).slice(0, 300)]).catch(() => {}); }
   }
@@ -493,7 +603,7 @@ async function handle(req, segs, url, inject) {
 
   if (a === "health") {
     await q("SELECT 1");
-    return json({ ok: true, app: "MARCEL" });
+    return json({ ok: true, app: "GMAO Promeo" });
   }
 
   if (a === "setup") {
@@ -531,7 +641,7 @@ async function handle(req, segs, url, inject) {
  if (a === "cron" && b === "notifications" && method === "POST") {
     const tok = process.env.CRON_TOKEN || "";
     if (tok.length < 20 || !sameStr(tok, req.headers.get("x-cron-token") || "")) fail(403, "Jeton invalide");
-    return json(await lancerNotifications(new URL(req.url).origin));
+    return json(await lancerNotifications(process.env.APP_URL || new URL(req.url).origin));
   }
 
   // ---------- Authentifié
@@ -555,18 +665,19 @@ async function handle(req, segs, url, inject) {
     return json({ user: me, caps: ctx.caps, manage: manageRoles(ctx), sandbox: ctx.sandbox ? { id: ctx.sandbox.id, nom: ctx.sandbox.nom, description: ctx.sandbox.description, consignes: ctx.sandbox.consignes } : null });
   }
   if (me.must_change_password) fail(403, "Changement de mot de passe requis");
+  if (method !== "GET") coutCache.clear(); // toute modification invalide le cache des coûts
 
   // ---------- Apprenti en production : toute modification devient une proposition à valider
-  if (ctx.propose && !ctx.replay && method !== "GET" && RES[a] && !(a === "interventions" && c === "commentaires")) return await proposer(ctx, req, segs);
+  if (ctx.propose && !ctx.replay && method !== "GET" && RES[a] && !(a === "interventions" && (c === "commentaires" || c === "signature")) && !(a === "equipements" && b === "import")) return await proposer(ctx, req, segs);
 
-  const propScope = () => (has(ctx, "users") ? "TRUE" : `u.section IN (SELECT nom FROM sections WHERE formateur_id=${me.id})`);
+  const propScope = () => (has(ctx, "users") ? "TRUE" : `u.section IN (SELECT nom FROM sections WHERE formateur_id=${N(me.id)})`);
   // ---------- Propositions (file de validation)
   if (a === "propositions") {
     const rev = has(ctx, "valider");
     if (!rev && me.role !== "apprenant") fail(403, "Droits insuffisants pour cette action");
     if (method === "GET" && !b) {
       const st = url.searchParams.get("statut");
-      const w = [rev ? propScope() : `p.user_id=${me.id}`];
+      const w = [rev ? propScope() : `p.user_id=${N(me.id)}`];
       if (st === "en_attente") w.push("p.statut='en_attente'"); else if (st === "traitees") w.push("p.statut<>'en_attente'");
       return json(await q(`SELECT p.id, p.resume, p.donnees, p.statut, p.commentaire, p.erreur, p.created_at, p.traite_le, ${NAME("u")} AS apprenti, u.section, ${NAME("t")} AS traite_par
         FROM propositions p JOIN users u ON u.id=p.user_id LEFT JOIN users t ON t.id=p.traite_par WHERE ${w.join(" AND ")}
@@ -605,8 +716,8 @@ async function handle(req, segs, url, inject) {
 
   if (a === "directory") {
     let where;
-    if (me.role === "prestataire") where = `id=${me.id}`;
-    else if (ctx.sb) where = `actif AND (sandbox_id=${ctx.sb} OR role IN ('formateur','admin'))`;
+    if (me.role === "prestataire") where = `id=${N(me.id)}`;
+    else if (ctx.sb) where = `actif AND (sandbox_id=${N(ctx.sb)} OR role IN ('formateur','admin'))`;
     else where = `actif AND role<>'apprenant'`;
     return json(await q(`SELECT id, TRIM(nom || ' ' || prenom) AS nom, role FROM users WHERE ${where} ORDER BY nom`));
   }
@@ -640,8 +751,8 @@ async function handle(req, segs, url, inject) {
     let E = whereOf(ctx, "equipements"), S = whereOf(ctx, "stocks"), I = whereOf(ctx, "interventions"), P = whereOf(ctx, "plans");
     const siteId = url.searchParams.get("site") ? idOf(url.searchParams.get("site")) : null;
     if (siteId) {
-      const cE = `e.lieu_id IN (SELECT id FROM lieux WHERE id=${siteId} OR parent_id=${siteId})`;
-      const cS = `s.id IN (SELECT n.stock_id FROM stock_niveaux n JOIN zones_stockage z ON z.id=n.zone_id WHERE z.lieu_id IN (SELECT id FROM lieux WHERE id=${siteId} OR parent_id=${siteId}))`;
+      const cE = `e.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR parent_id=${N(siteId)})`;
+      const cS = `s.id IN (SELECT n.stock_id FROM stock_niveaux n JOIN zones_stockage z ON z.id=n.zone_id WHERE z.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR parent_id=${N(siteId)}))`;
       const wrap = (w, c) => (w ? `${w} AND ${c}` : `WHERE ${c}`);
       E = wrap(E, cE); I = wrap(I, cE); P = wrap(P, cE); S = wrap(S, cS);
     }
@@ -662,12 +773,12 @@ async function handle(req, segs, url, inject) {
       (SELECT count(*)::int ${fromI} ${andI("i.statut='terminee' AND i.date_cloture > now() - interval '30 days'")}) AS terminees_30j,
       (SELECT round(avg(i.duree_heures)::numeric,1) ${fromI} ${andI("i.statut='terminee' AND i.duree_heures IS NOT NULL AND i.date_cloture > now() - interval '90 days'")}) AS duree_moyenne,
       (SELECT count(*)::int FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")}) AS stocks_alerte,
-      (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.prochaine_date <= current_date")}) AS preventif_du,
+      (SELECT count(*)::int ${RES.plans.from} ${andP(`p.actif AND ${DU}`)}) AS preventif_du,
       ${has(ctx, "valider") ? `(SELECT count(*)::int FROM propositions p JOIN users u ON u.id=p.user_id WHERE p.statut='en_attente' AND ${propScope()})` : "0"} AS propositions`))[0];
     const [stocks, interventions, plans] = await Promise.all([
       q(`SELECT s.id, s.reference, s.designation, s.quantite, s.unite, s.seuil_alerte FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")} ORDER BY (s.quantite - s.seuil_alerte) LIMIT 8`),
       q(`${RES.interventions.select} ${RES.interventions.from} ${andI("i.statut IN ('demandee','planifiee','en_cours')")} ORDER BY CASE i.priorite WHEN 'urgente' THEN 1 WHEN 'haute' THEN 2 WHEN 'normale' THEN 3 ELSE 4 END, i.date_demande LIMIT 8`),
-      q(`${RES.plans.select} ${RES.plans.from} ${andP("p.actif AND p.prochaine_date <= current_date + 14")} ORDER BY p.prochaine_date LIMIT 8`),
+      q(`${RES.plans.select} ${RES.plans.from} ${andP(`p.actif AND ${BIENTOT}`)} ORDER BY p.prochaine_date NULLS FIRST LIMIT 8`),
     ]);
     return json({ kpi, stocks, interventions, plans });
   }
@@ -677,13 +788,13 @@ async function handle(req, segs, url, inject) {
     need(ctx, "iv.w", "journal");
     const jours = Math.min(730, Math.max(30, parseInt(url.searchParams.get("jours") || "365", 10) || 365));
     const siteId = url.searchParams.get("site") ? idOf(url.searchParams.get("site")) : null;
-    const cSite = siteId ? `e.lieu_id IN (SELECT id FROM lieux WHERE id=${siteId} OR parent_id=${siteId})` : "TRUE";
+    const cSite = siteId ? `e.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR parent_id=${N(siteId)})` : "TRUE";
     const wrap = (w, ...c) => (w ? `${w} AND ${c.join(" AND ")}` : `WHERE ${c.join(" AND ")}`);
     const I = whereOf(ctx, "interventions"), E = whereOf(ctx, "equipements");
     const J = `LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id`;
     const SID = `COALESCE(pl.id, l.id, 0)`, SNOM = `COALESCE(pl.nom, l.nom, 'Sans site')`;
-    const per = `i.date_demande > now() - interval '${jours} days'`;
-    const cost = (extra) => `SELECT COALESCE(sum(-m.delta * COALESCE(s.prix_unitaire,0)),0)::float8 AS cout, count(*) FILTER (WHERE s.prix_unitaire IS NULL)::int AS sans_prix FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id JOIN interventions i ON i.id=m.intervention_id LEFT JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "m.delta<0", `m.created_at > now() - interval '${jours} days'`, cSite)} ${extra || ""}`;
+    const per = `i.date_demande > now() - interval '${N(jours)} days'`;
+    const cost = (extra) => `SELECT COALESCE(sum(-m.delta * COALESCE(s.prix_unitaire,0)),0)::float8 AS cout, count(*) FILTER (WHERE s.prix_unitaire IS NULL)::int AS sans_prix FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id JOIN interventions i ON i.id=m.intervention_id LEFT JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "m.delta<0", `m.created_at > now() - interval '${N(jours)} days'`, cSite)} ${extra || ""}`;
     const [eqs, ivs, coutSite, top, mensuel, total] = await Promise.all([
       q(`SELECT ${SID} AS site_id, ${SNOM} AS site, count(*)::int AS equipements, count(*) FILTER (WHERE e.statut='en_panne')::int AS en_panne FROM equipements e ${J} ${wrap(E, cSite)} GROUP BY 1,2`),
       q(`SELECT ${SID} AS site_id, ${SNOM} AS site,
@@ -691,15 +802,15 @@ async function handle(req, segs, url, inject) {
           count(*) FILTER (WHERE i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date)::int AS en_retard,
           count(*) FILTER (WHERE i.type='curatif' AND ${per})::int AS pannes,
           count(*) FILTER (WHERE i.type='preventif' AND ${per})::int AS preventives,
-          count(*) FILTER (WHERE i.statut='terminee' AND i.date_cloture > now() - interval '${jours} days')::int AS terminees,
-          round((avg(i.duree_heures) FILTER (WHERE i.statut='terminee' AND i.duree_heures IS NOT NULL AND i.date_cloture > now() - interval '${jours} days'))::numeric,1)::float8 AS mttr
+          count(*) FILTER (WHERE i.statut='terminee' AND i.date_cloture > now() - interval '${N(jours)} days')::int AS terminees,
+          round((avg(i.duree_heures) FILTER (WHERE i.statut='terminee' AND i.duree_heures IS NOT NULL AND i.date_cloture > now() - interval '${N(jours)} days'))::numeric,1)::float8 AS mttr
         FROM interventions i JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, cSite)} GROUP BY 1,2`),
       q(`SELECT ${SID} AS site_id, COALESCE(sum(-m.delta * COALESCE(s.prix_unitaire,0)),0)::float8 AS cout
         FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id JOIN interventions i ON i.id=m.intervention_id JOIN equipements e ON e.id=i.equipement_id ${J}
-        ${wrap(I, "m.delta<0", `m.created_at > now() - interval '${jours} days'`, cSite)} GROUP BY 1`),
-      q(`SELECT e.id, e.code, e.nom, count(*)::int AS pannes, round((avg(i.duree_heures))::numeric,1)::float8 AS mttr, round(${jours}::numeric / count(*), 0)::int AS intervalle_j,
+        ${wrap(I, "m.delta<0", `m.created_at > now() - interval '${N(jours)} days'`, cSite)} GROUP BY 1`),
+      q(`SELECT e.id, e.code, e.nom, count(*)::int AS pannes, round((avg(i.duree_heures))::numeric,1)::float8 AS mttr, round(${N(jours)}::numeric / count(*), 0)::int AS intervalle_j,
           (SELECT COALESCE(sum(-m.delta * COALESCE(s.prix_unitaire,0)),0)::float8 FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id JOIN interventions i2 ON i2.id=m.intervention_id
-            WHERE i2.equipement_id=e.id AND m.delta<0 AND m.created_at > now() - interval '${jours} days') AS cout
+            WHERE i2.equipement_id=e.id AND m.delta<0 AND m.created_at > now() - interval '${N(jours)} days') AS cout
         FROM interventions i JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "i.type='curatif'", per, cSite)} GROUP BY e.id, e.code, e.nom ORDER BY pannes DESC, e.code LIMIT 10`),
       q(`SELECT to_char(date_trunc('month', i.date_demande),'YYYY-MM') AS mois, count(*) FILTER (WHERE i.type='curatif')::int AS curatif, count(*) FILTER (WHERE i.type='preventif')::int AS preventif, count(*) FILTER (WHERE i.type='amelioration')::int AS amelioration
         FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "i.date_demande >= date_trunc('month', now()) - interval '11 months'", cSite)} GROUP BY 1 ORDER BY 1`),
@@ -749,7 +860,7 @@ async function handle(req, segs, url, inject) {
   if (a === "couts" && method === "GET") {
     need(ctx, "couts");
     const annee = parseInt(url.searchParams.get("annee") || "", 10) || new Date().getFullYear();
-    const rows = await coutRows(whereOf(ctx, "interventions"));
+    const rows = await coutRowsCache(whereOf(ctx, "interventions"));
     const budgets = ctx.me.perimetre === "tous" ? await q("SELECT b.id, b.annee, b.site_id, b.section_id, b.montant::float8 AS montant, l.nom AS site, s.nom AS section FROM budgets b LEFT JOIN lieux l ON l.id=b.site_id LEFT JOIN sections s ON s.id=b.section_id WHERE b.annee=$1 ORDER BY l.nom NULLS FIRST, s.nom NULLS FIRST", [annee]) : [];
     const annees = [...new Set(rows.map((r) => new Date(r.d).getFullYear()).concat([new Date().getFullYear()]))].sort((x, y) => y - x);
     const sections = await q("SELECT id, nom, taux_horaire::float8 AS taux_horaire FROM sections ORDER BY nom");
@@ -758,7 +869,7 @@ async function handle(req, segs, url, inject) {
   // ---------- Exports CSV
   if (a === "export" && method === "GET") {
     const type = b; const stamp = new Date().toISOString().slice(0, 10);
-    const out = (rows, cols) => new Response(toCsv(rows, cols), { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="marcel-${type}-${stamp}.csv"`, "cache-control": "no-store" } });
+    const out = (rows, cols) => new Response(toCsv(rows, cols), { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="gmao-${type}-${stamp}.csv"`, "cache-control": "no-store" } });
     const dt = (v) => (v ? new Date(v).toISOString().slice(0, 10) : "");
     const nb = (v) => (v === null || v === undefined ? "" : String(Number(v)).replace(".", ","));
     if (type === "couts") {
@@ -794,7 +905,7 @@ async function handle(req, segs, url, inject) {
     if (!adm && !has(ctx, "apprenants")) fail(403, "Droits insuffisants pour cette action");
     if (method === "GET") {
       return json(await q(`SELECT s.id, s.nom, s.formateur_id, s.taux_horaire::float8 AS taux_horaire, ${NAME("f")} AS formateur, (SELECT count(*)::int FROM users u WHERE u.role='apprenant' AND u.section=s.nom) AS apprentis
-        FROM sections s LEFT JOIN users f ON f.id=s.formateur_id ${adm ? "" : `WHERE s.formateur_id=${me.id}`} ORDER BY s.nom`));
+        FROM sections s LEFT JOIN users f ON f.id=s.formateur_id ${adm ? "" : `WHERE s.formateur_id=${N(me.id)}`} ORDER BY s.nom`));
     }
     need(ctx, "users");
     const body = method === "DELETE" ? {} : await req.json();
@@ -839,13 +950,13 @@ async function handle(req, segs, url, inject) {
     if (method === "POST" && b === "test") {
       const u = (await q("SELECT email, nom, prenom FROM users WHERE id=$1", [me.id]))[0];
       if (!/@/.test(u.email)) fail(400, "Votre compte n'a pas d'adresse e-mail");
-      const sujet = "MARCEL · e-mail de test";
-      try { await envoyerMail({ to: u.email, nom: u.nom, sujet, html: `<div style="font-family:Arial,sans-serif;font-size:14px"><p>Bonjour ${escH(u.prenom || u.nom)}, l'envoi d'e-mails de MARCEL fonctionne.</p>${signatureHtml()}</div>`, text: `Bonjour, l'envoi d'e-mails de MARCEL fonctionne.\n\n${SIGNATURE_TXT}` }); }
+      const sujet = "GMAO Promeo · e-mail de test";
+      try { await envoyerMail({ to: u.email, nom: u.nom, sujet, html: `<div style="font-family:Arial,sans-serif;font-size:14px"><p>Bonjour ${escH(u.prenom || u.nom)}, l'envoi d'e-mails de GMAO Promeo fonctionne.</p>${signatureHtml()}</div>`, text: `Bonjour, l'envoi d'e-mails de GMAO Promeo fonctionne.\n\n${SIGNATURE_TXT}` }); }
       catch (e) { await q("INSERT INTO notifications_log (user_id, destinataire, sujet, statut, erreur) VALUES ($1,$2,$3,'erreur',$4)", [me.id, u.email, sujet, String(e.message).slice(0, 300)]); throw e; }
       await q("INSERT INTO notifications_log (user_id, destinataire, sujet, statut) VALUES ($1,$2,$3,'test')", [me.id, u.email, sujet]);
       return json({ ok: true, destinataire: u.email });
     }
-    if (method === "POST" && b === "lancer") return json(await lancerNotifications(new URL(req.url).origin));
+    if (method === "POST" && b === "lancer") return json(await lancerNotifications(process.env.APP_URL || new URL(req.url).origin));
   }
   if (a === "users") {
     const roles = manageRoles(ctx);
@@ -853,7 +964,7 @@ async function handle(req, segs, url, inject) {
     const admin = has(ctx, "users");
     const mine = admin ? "TRUE"
       : has(ctx, "staff") ? `role IN ('technicien','prestataire','utilisateur','lecteur')`
-      : `(role='apprenant' AND (section IN (SELECT nom FROM sections WHERE formateur_id=${me.id}) OR sandbox_id IN (SELECT id FROM sandboxes WHERE formateur_id=${me.id})))`;
+      : `(role='apprenant' AND (section IN (SELECT nom FROM sections WHERE formateur_id=${N(me.id)}) OR sandbox_id IN (SELECT id FROM sandboxes WHERE formateur_id=${N(me.id)})))`;
     const cols = "id,email,nom,prenom,notif,role,actif,must_change_password,created_at,last_login,CASE role WHEN 'formateur' THEN 'pedagogique' WHEN 'apprenant' THEN 'pedagogique' WHEN 'technicien' THEN 'batiment' WHEN 'responsable' THEN 'batiment' ELSE perimetre END AS perimetre,sandbox_id,expire_le,section,(verrou_jusqua > now()) AS verrouille";
     if (method === "GET") return json(await q(`SELECT ${cols} FROM users WHERE ${mine} ORDER BY nom`));
     if (method === "POST" && b === "apprenants") { need(ctx, "apprenants"); return await creerApprentis(ctx, await req.json()); }
@@ -983,13 +1094,14 @@ async function handle(req, segs, url, inject) {
       const buf = Buffer.from(await req.arrayBuffer());
       if (!buf.length) fail(400, "Fichier vide");
       if (buf.length > DOC_MAX) fail(413, "Fichier trop volumineux (3 Mo maximum)");
-      if ((await stockageInfo()).utilise + buf.length * 1.4 > STORAGE_LIMIT * 0.95) fail(507, "Espace de stockage presque saturé : contactez l'administrateur");
+      if ((await stockageInfo()).utilise + buf.length > STORAGE_LIMIT * 0.95) fail(507, "Espace de stockage presque saturé : contactez l'administrateur");
       if (ext === "pdf" && buf.subarray(0, 4).toString("latin1") !== "%PDF") fail(400, "Ce fichier n'est pas un PDF valide");
       if (ext === "png" && buf.subarray(1, 4).toString("latin1") !== "PNG") fail(400, "Ce fichier n'est pas une image PNG valide");
       if ((ext === "jpg" || ext === "jpeg") && !(buf[0] === 0xff && buf[1] === 0xd8)) fail(400, "Ce fichier n'est pas une image JPEG valide");
       const n = Number((await q("SELECT count(*)::int AS n FROM documents WHERE entite=$1 AND entite_id=$2 AND sandbox_id IS NOT DISTINCT FROM $3::int", [ent, eid, ctx.sb || null]))[0].n);
       if (n >= DOC_MAX_PAR_OBJET) fail(409, `${DOC_MAX_PAR_OBJET} documents maximum par fiche`);
-      const r = await q("INSERT INTO documents (entite, entite_id, nom, type_mime, taille, contenu, auteur_id, sandbox_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id", [ent, eid, nom, DOC_EXT[ext], buf.length, buf.toString("base64"), me.id, ctx.sb || null]);
+      const r = await q("INSERT INTO documents (entite, entite_id, nom, type_mime, taille, contenu, sur_disque, auteur_id, sandbox_id) VALUES ($1,$2,$3,$4,$5,NULL,TRUE,$6,$7) RETURNING id", [ent, eid, nom, DOC_EXT[ext], buf.length, me.id, ctx.sb || null]);
+      try { await putFile(r[0].id, buf); } catch (e) { await q("DELETE FROM documents WHERE id=$1", [r[0].id]); console.error("écriture document :", e.message); fail(500, "Enregistrement du document impossible"); }
       await log(ctx, "create", "documents", r[0].id, `${ent} #${eid} · ${nom}`);
       return json({ id: r[0].id }, 201);
     }
@@ -999,12 +1111,13 @@ async function handle(req, segs, url, inject) {
       if (!d0) fail(404, "Document introuvable");
       await parent(d0.entite, d0.entite_id, false);
       if (method === "GET" && c === "fichier") {
-        return new Response(Buffer.from(d0.contenu, "base64"), { headers: { "content-type": d0.type_mime, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(d0.nom)}`, "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+        let data; try { data = d0.sur_disque ? await getFile(d0.id) : Buffer.from(d0.contenu || "", "base64"); } catch { fail(404, "Fichier introuvable sur le serveur"); }
+        return new Response(data, { headers: { "content-type": d0.type_mime, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(d0.nom)}`, "cache-control": "no-store", "x-content-type-options": "nosniff" } });
       }
       if (method === "DELETE" && !c) {
         if (ctx.propose) fail(403, "Suppression de document non ouverte en mode parc réel");
         if (!has(ctx, "del") && d0.auteur_id !== me.id) fail(403, "Seul l'auteur ou un responsable peut supprimer ce document");
-        await q("DELETE FROM documents WHERE id=$1", [id]);
+        await deleteDocuments("id=$1", [id]);
         await log(ctx, "delete", "documents", id, d0.nom);
         return json({ ok: true });
       }
@@ -1056,7 +1169,7 @@ async function handle(req, segs, url, inject) {
 
   if (a === "sandboxes") {
     need(ctx, "sandbox");
-    const mineSql = me.role === "admin" ? "TRUE" : `s.formateur_id=${me.id}`;
+    const mineSql = me.role === "admin" ? "TRUE" : `s.formateur_id=${N(me.id)}`;
     if (method === "GET" && !b) {
       return json(await q(`SELECT s.*, sc.titre AS scenario, ${NAME("f")} AS formateur,
         (SELECT count(*)::int FROM users u WHERE u.sandbox_id=s.id AND u.role='apprenant') AS apprenants,
@@ -1163,7 +1276,8 @@ async function handle(req, segs, url, inject) {
     if (!equipement) fail(404, "Équipement introuvable");
     const interventions = await q(`${RES.interventions.select} ${RES.interventions.from} ${whereOf(ctx, "interventions", ["i.equipement_id=$1"])} ORDER BY i.date_demande DESC LIMIT 50`, [id]);
     const plans = ctx.me.role === "prestataire" ? [] : await q(`${RES.plans.select} ${RES.plans.from} ${whereOf(ctx, "plans", ["p.equipement_id=$1"])} ORDER BY p.prochaine_date`, [id]);
-    return json({ equipement, interventions, plans });
+    const compteurs = ctx.me.role === "prestataire" ? [] : await q(`${RES.compteurs.select} ${RES.compteurs.from} ${whereOf(ctx, "compteurs", ["k.equipement_id=$1"])} ORDER BY k.nom`, [id]);
+    return json({ equipement, interventions, plans, compteurs });
   }
 
   if (a === "stocks" && c === "mouvements" && method === "GET") {
@@ -1212,7 +1326,26 @@ async function handle(req, segs, url, inject) {
     if (!intervention) fail(404, "Intervention introuvable");
     const commentaires = await q(`SELECT c.*, ${NAME("u")} AS auteur FROM intervention_commentaires c LEFT JOIN users u ON u.id=c.user_id WHERE c.intervention_id=$1 ORDER BY c.id`, [id]);
     const pieces = await q(`SELECT m.id, m.delta, m.created_at, s.reference, s.designation, s.unite FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id WHERE m.intervention_id=$1 ORDER BY m.id`, [id]);
-    return json({ intervention, commentaires, pieces });
+    const sg = (await q(`SELECT g.signataire, g.image, g.created_at, ${NAME("u")} AS auteur FROM interventions_signatures g LEFT JOIN users u ON u.id=g.user_id WHERE g.intervention_id=$1`, [id]))[0] || null;
+    return json({ intervention, commentaires, pieces, signature: sg });
+  }
+  // Signature du demandeur : image PNG (dessinée ou nom saisi), une seule par intervention, non modifiable. Le demandeur ou un pilote peut signer.
+  if (a === "interventions" && c === "signature" && method === "POST") {
+    need(ctx, "iv.w", "iv.own", "iv.c");
+    const id = idOf(b);
+    const iv = await getOne(ctx, "interventions", id);
+    if (!iv) fail(404, "Intervention introuvable");
+    if (!has(ctx, "iv.w") && iv.demandeur_id !== me.id) fail(403, "Seul le demandeur peut signer sa demande");
+    const body = await req.json().catch(() => ({}));
+    const signataire = String(body.signataire || "").trim().slice(0, 120);
+    const image = String(body.image || "");
+    if (!signataire) fail(400, "Indiquez le nom du signataire");
+    if (!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(image) || image.length > 200000) fail(400, "Signature invalide (image PNG de 150 Ko maximum)");
+    if (Buffer.from(image.slice(22, 60), "base64").subarray(0, 4).toString("hex") !== "89504e47") fail(400, "Signature invalide (image PNG attendue)");
+    const r = await q("INSERT INTO interventions_signatures (intervention_id, signataire, image, user_id) VALUES ($1,$2,$3,$4) ON CONFLICT (intervention_id) DO NOTHING RETURNING intervention_id", [id, signataire, image, me.id]);
+    if (!r.length) fail(409, "Cette intervention est déjà signée");
+    await log(ctx, "signature", "interventions", id, signataire);
+    return json({ ok: true }, 201);
   }
   if (a === "interventions" && c === "commentaires" && method === "POST") {
     need(ctx, "iv.w", "iv.own", "iv.c");
@@ -1239,9 +1372,40 @@ async function handle(req, segs, url, inject) {
     return json({ ok: true }, 201);
   }
 
+  // ---------- Compteurs : historique et relevés (un relevé peut déclencher des plans préventifs)
+  if (a === "compteurs" && b && c === "releves") {
+    if (ctx.me.role === "prestataire") fail(403, "Droits insuffisants");
+    const id = idOf(b);
+    const cpt = await getOne(ctx, "compteurs", id);
+    if (!cpt) fail(404, "Compteur introuvable");
+    if (method === "GET") return json(await q(`SELECT r.*, ${NAME("u")} AS auteur FROM releves_compteur r LEFT JOIN users u ON u.id=r.user_id WHERE r.compteur_id=$1 ORDER BY r.id DESC LIMIT 100`, [id]));
+    if (method !== "POST") fail(405, "Méthode non supportée");
+    need(ctx, "iv.w", "eq.w");
+    const body = await req.json();
+    const brut = String(body.valeur ?? "").trim().replace(",", ".");
+    const valeur = Number(brut);
+    if (brut === "" || !Number.isFinite(valeur) || valeur < 0 || valeur > 1e9) fail(400, "Valeur de relevé invalide");
+    if (!cpt.actif) fail(409, "Ce compteur est désactivé");
+    const correction = body.correction === true || body.correction === "true";
+    if (valeur < Number(cpt.valeur) && !correction) fail(400, `Le relevé (${valeur}) est inférieur à la valeur actuelle (${Number(cpt.valeur)}). S'il s'agit d'une erreur de saisie, cochez « Correction ».`);
+    const date = body.date ? (/^\d{4}-\d{2}-\d{2}$/.test(String(body.date)) ? String(body.date) : fail(400, "Date invalide")) : null;
+    const note = s(body.note) ? String(body.note).slice(0, 300) : null;
+    const maj = await q(
+      `UPDATE compteurs SET valeur=$2, derniere_date=COALESCE($3::date, current_date)
+       WHERE id=$1 AND COALESCE($3::date, current_date) <= current_date AND ($4::bool OR derniere_date IS NULL OR derniere_date <= COALESCE($3::date, current_date)) RETURNING id`,
+      [id, valeur, date, correction]);
+    if (!maj.length) fail(400, "Date invalide : elle ne peut être ni dans le futur ni antérieure au dernier relevé");
+    await q("INSERT INTO releves_compteur (compteur_id, valeur, date_releve, user_id, note, correction) VALUES ($1,$2,COALESCE($3::date, current_date),$4,$5,$6)", [id, valeur, date, me.id, note, correction]);
+    const dus = await q("SELECT id FROM plans_preventifs WHERE compteur_id=$1 AND actif AND prochain_compteur IS NOT NULL AND prochain_compteur <= $2::numeric", [id, valeur]);
+    const generees = [];
+    for (const d2 of dus) { const iid = await genererPlan(d2.id, me.id); if (iid) generees.push(iid); }
+    await log(ctx, "releve", "compteurs", id, `${valeur}${generees.length ? " · " + generees.length + " intervention(s)" : ""}`);
+    return json({ compteur: await getOne(ctx, "compteurs", id), generees }, 201);
+  }
+
   if (a === "plans" && b === "generer-dus" && method === "POST") {
     need(ctx, "pl.w");
-    const dus = await q(`SELECT p.id FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id ${whereOf(ctx, "plans", ["p.actif", "p.prochaine_date <= current_date"])}`);
+    const dus = await q(`SELECT p.id FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id ${whereOf(ctx, "plans", ["p.actif", DU])}`);
     let n = 0;
     for (const d of dus) if (await genererPlan(d.id, me.id)) n++;
     await log(ctx, "generer", "plans", null, `${n} interventions`);
@@ -1255,6 +1419,75 @@ async function handle(req, segs, url, inject) {
     if (!iid) fail(404, "Plan introuvable ou inactif");
     await log(ctx, "generer", "plans", id, `intervention #${iid}`);
     return json({ intervention_id: iid }, 201);
+  }
+
+  // ---------- Import CSV d'équipements (le CSV est lu par le navigateur ; ici validation + création, ligne par ligne)
+  if (a === "equipements" && b === "import" && method === "POST") {
+    need(ctx, "eq.w");
+    if (ctx.propose) fail(403, "L'import n'est pas disponible en production pour un apprenti (utilisez votre bac à sable)");
+    const body = await req.json();
+    const lignes = Array.isArray(body.rows) ? body.rows : fail(400, "Aucune ligne à importer");
+    if (!lignes.length) fail(400, "Aucune ligne à importer");
+    if (lignes.length > 500) fail(400, "500 lignes maximum par import");
+    const simuler = body.simuler !== false;
+    const nz = (v) => String(v ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+    const MAP = {
+      domaine: { pedagogique: "pedagogique", pedago: "pedagogique", batiment: "batiment", bat: "batiment" },
+      statut: { "en service": "en_service", en_service: "en_service", "en panne": "en_panne", en_panne: "en_panne", "en maintenance": "en_maintenance", en_maintenance: "en_maintenance", "hors service": "hors_service", hors_service: "hors_service" },
+      criticite: { faible: "faible", normale: "normale", haute: "haute", critique: "critique" },
+    };
+    const dateOf = (v, nom) => { const t = String(v ?? "").trim(); if (!t) return null; let m = t.match(/^(\d{4})-(\d{2})-(\d{2})/); if (!m) { const f = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/); if (f) m = [0, f[3], f[2].padStart(2, "0"), f[1].padStart(2, "0")]; } if (!m || Number.isNaN(Date.parse(`${m[1]}-${m[2]}-${m[3]}`))) throw new Error(`${nom} : date invalide « ${t} » (JJ/MM/AAAA attendu)`); return `${m[1]}-${m[2]}-${m[3]}`; };
+    const lieuxAll = await q("SELECT id, nom, parent_id FROM lieux");
+    const cats = await q("SELECT id, nom, domaine FROM categories");
+    const codes = new Set((await q("SELECT code FROM equipements")).map((r) => nz(r.code)));
+    const vus = new Set();
+    const rapport = { total: lignes.length, valides: 0, crees: 0, erreurs: [], simulation: simuler };
+    for (let n = 0; n < lignes.length; n++) {
+      const l = lignes[n] || {}, num = n + 2; // n° de ligne dans le fichier (1 = en-têtes)
+      try {
+        const nom = s(l.nom); if (!nom) throw new Error("nom obligatoire");
+        let domaine = nz(l.domaine) ? MAP.domaine[nz(l.domaine)] : (ctx.me.perimetre !== "tous" ? ctx.me.perimetre : null);
+        if (!domaine) throw new Error(nz(l.domaine) ? `domaine inconnu « ${l.domaine} » (pédagogique ou bâtiment)` : "domaine obligatoire (pédagogique ou bâtiment)");
+        checkDomain(ctx, domaine);
+        const statut = nz(l.statut) ? MAP.statut[nz(l.statut)] : "en_service"; if (!statut) throw new Error(`statut inconnu « ${l.statut} »`);
+        const criticite = nz(l.criticite) ? MAP.criticite[nz(l.criticite)] : "normale"; if (!criticite) throw new Error(`criticité inconnue « ${l.criticite} »`);
+        let code = s(l.code) ? String(l.code).trim().slice(0, 40) : null;
+        if (code) { if (codes.has(nz(code)) || vus.has(nz(code))) throw new Error(`code « ${code} » déjà utilisé`); vus.add(nz(code)); }
+        const prix = nz(l.prix_achat) ? Number(String(l.prix_achat).replace(/\s/g, "").replace(",", ".").replace("€", "")) : null;
+        if (prix !== null && (!Number.isFinite(prix) || prix < 0)) throw new Error(`prix d'achat invalide « ${l.prix_achat} »`);
+        const f = { date_mise_service: dateOf(l.date_mise_service, "mise en service"), date_achat: dateOf(l.date_achat, "date d'achat"), fin_garantie: dateOf(l.fin_garantie, "fin de garantie") };
+        // Site / espace : on rattache à l'existant ; sinon création si le profil peut gérer les référentiels
+        let lieuId = null; const siteN = s(l.site), espN = s(l.espace);
+        if (espN && !siteN) throw new Error("espace indiqué sans site");
+        if (siteN) {
+          let site = lieuxAll.find((x) => !x.parent_id && nz(x.nom) === nz(siteN));
+          if (!site) { if (!has(ctx, "ref.w")) throw new Error(`site « ${siteN} » inconnu`); if (!simuler) { const r = await q("INSERT INTO lieux (nom) VALUES ($1) RETURNING id, nom, parent_id", [siteN]); site = r[0]; lieuxAll.push(site); } else site = { id: null, nom: siteN }; }
+          lieuId = site.id;
+          if (espN) {
+            let esp = lieuxAll.find((x) => x.parent_id === site.id && site.id && nz(x.nom) === nz(espN));
+            if (!esp) { if (!has(ctx, "ref.w")) throw new Error(`espace « ${espN} » inconnu dans ${siteN}`); if (!simuler) { const r = await q("INSERT INTO lieux (nom, parent_id) VALUES ($1,$2) RETURNING id, nom, parent_id", [espN, site.id]); esp = r[0]; lieuxAll.push(esp); } else esp = { id: null }; }
+            lieuId = esp.id;
+          }
+        }
+        let catId = null;
+        if (s(l.categorie)) {
+          let c = cats.find((x) => x.domaine === domaine && nz(x.nom) === nz(l.categorie));
+          if (!c) { if (!has(ctx, "ref.w")) throw new Error(`catégorie « ${l.categorie} » inconnue`); if (!simuler) { const r = await q("INSERT INTO categories (nom, domaine) VALUES ($1,$2) RETURNING id, nom, domaine", [String(l.categorie).trim(), domaine]); c = r[0]; cats.push(c); } else c = { id: null }; }
+          catId = c.id;
+        }
+        rapport.valides++;
+        if (simuler) continue;
+        const nid = Number((await q("SELECT nextval(pg_get_serial_sequence('equipements','id')) AS id"))[0].id);
+        code = code || `${domaine === "batiment" ? "BAT" : "PED"}-${String(nid).padStart(4, "0")}`;
+        const txt = (k) => { const v = s(l[k]); return v === null ? null : String(v).trim().slice(0, 500); };
+        await q(`INSERT INTO equipements (id,code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,date_mise_service,statut,criticite,notes,date_achat,prix_achat,fournisseur,fin_garantie,contrat_maintenance,sandbox_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+          [nid, code, nom.slice(0, 200), domaine, catId, lieuId, txt("marque"), txt("modele"), txt("numero_serie"), f.date_mise_service, statut, criticite, s(l.notes), f.date_achat, prix, txt("fournisseur"), f.fin_garantie, txt("contrat_maintenance"), ctx.sb ?? null]);
+        rapport.crees++;
+      } catch (e) { rapport.erreurs.push({ ligne: num, message: e.message || String(e) }); }
+    }
+    if (!simuler) await log(ctx, "import", "equipements", null, `${rapport.crees} créé(s), ${rapport.erreurs.length} erreur(s)`);
+    return json(rapport);
   }
 
   // ---------- CRUD générique
@@ -1277,7 +1510,12 @@ async function handle(req, segs, url, inject) {
     if (a === "equipements" && url.searchParams.get("site")) { params.push(url.searchParams.get("site")); where.push(`(l.id=$${params.length} OR l.parent_id=$${params.length})`); }
     if (a === "stocks" && url.searchParams.get("zone")) { params.push(idOf(url.searchParams.get("zone"))); where.push(`EXISTS (SELECT 1 FROM stock_niveaux n WHERE n.stock_id=s.id AND n.quantite>0 AND n.zone_id=$${params.length})`); }
     if (a === "stocks" && url.searchParams.get("alerte") === "1") where.push("(s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte)");
-    return json(await q(`${d.select} ${d.from} ${whereOf(ctx, a, where)} ORDER BY ${d.order} LIMIT 2000`, params));
+    // Pagination : ?limit=N (1 à 5000, 2000 par défaut) ; l'en-tête x-total-count donne le nombre total de lignes correspondantes.
+    const lim = Math.min(5000, Math.max(1, parseInt(url.searchParams.get("limit") || "", 10) || 2000));
+    const w = whereOf(ctx, a, where);
+    const rows = await q(`${d.select} ${d.from} ${w} ORDER BY ${d.order} LIMIT ${lim}`, params);
+    const total = rows.length < lim ? rows.length : Number((await q(`SELECT count(*)::int AS n ${d.from} ${w}`, params))[0].n);
+    return json(rows, 200, { "x-total-count": String(total) });
   }
   if (method === "GET" && b) {
     const row = await getOne(ctx, a, idOf(b));
@@ -1292,14 +1530,17 @@ async function handle(req, segs, url, inject) {
     if (!has(ctx, d.write)) {
       if (a === "interventions" && has(ctx, "iv.c")) {
         restricted = true;
-        body = { titre: body.titre, description: body.description, equipement_id: body.equipement_id, priorite: body.priorite };
+        body = { titre: body.titre, description: body.description, equipement_id: body.equipement_id, priorite: body.priorite, lat: body.lat, lon: body.lon, precision_m: body.precision_m };
       } else need(ctx, d.write);
     }
     const { cols, vals } = coerce(d, body, false);
     const gi = (f) => vals[cols.indexOf(f)];
+    if (a === "interventions" || a === "equipements") checkGeo(cols, vals);
     if (d.fields.domaine && d.required.includes("domaine") && cols.indexOf("domaine") < 0 && ctx.me.perimetre !== "tous") { cols.push("domaine"); vals.push(ctx.me.perimetre); }
     if (d.fields.domaine) checkDomain(ctx, gi("domaine"));
-    if (a === "interventions" || a === "plans") await checkEquip(gi("equipement_id"));
+    if (a === "interventions" || a === "plans" || a === "compteurs") await checkEquip(gi("equipement_id"));
+    if (a === "plans") await preparerPlan(ctx, cols, vals, null);
+    if (a === "compteurs") await preparerCompteur(ctx, cols, vals, null);
     if (a === "equipements") {
       const nid = Number((await q("SELECT nextval(pg_get_serial_sequence('equipements','id')) AS id"))[0].id);
       const i = cols.indexOf("code");
@@ -1335,9 +1576,12 @@ async function handle(req, segs, url, inject) {
     const { cols, vals } = coerce(d, body, true, only);
     let qtyDelta = null;
     if (a === "stocks" && cols.includes("quantite")) { const k = cols.indexOf("quantite"); const nq = Number(vals[k]); cols.splice(k, 1); vals.splice(k, 1); qtyDelta = nq - Number(current.quantite); }
+    if (a === "interventions" || a === "equipements") checkGeo(cols, vals);
     if (!cols.length && !qtyDelta) fail(400, "Rien à modifier");
     if (d.fields.domaine && cols.includes("domaine")) checkDomain(ctx, vals[cols.indexOf("domaine")]);
-    if ((a === "interventions" || a === "plans") && cols.includes("equipement_id")) await checkEquip(vals[cols.indexOf("equipement_id")]);
+    if ((a === "interventions" || a === "plans" || a === "compteurs") && cols.includes("equipement_id")) await checkEquip(vals[cols.indexOf("equipement_id")]);
+    if (a === "plans") await preparerPlan(ctx, cols, vals, current);
+    if (a === "compteurs") await preparerCompteur(ctx, cols, vals, current);
     const sets = cols.map((c2, i) => `${c2}=$${i + 1}`);
     if (["equipements", "stocks", "interventions"].includes(a)) sets.push("updated_at=now()");
     vals.push(id);
@@ -1352,9 +1596,10 @@ async function handle(req, segs, url, inject) {
     need(ctx, d.del);
     const id = idOf(b);
     if (!(await getOne(ctx, a, id))) fail(404, "Introuvable");
+    if (a === "compteurs") { const n = Number((await q("SELECT count(*)::int AS n FROM plans_preventifs WHERE compteur_id=$1", [id]))[0].n); if (n) fail(409, `Ce compteur sert à ${n} plan(s) préventif(s) : modifiez ou supprimez-les d'abord`); }
     if (a === "lieux" && (await q("SELECT 1 FROM lieux WHERE parent_id=$1 LIMIT 1", [id])).length) fail(409, "Ce site contient des espaces : supprimez-les d'abord");
-    if (a === "equipements") await q("DELETE FROM documents WHERE entite='intervention' AND entite_id IN (SELECT id FROM interventions WHERE equipement_id=$1)", [id]);
-    if (a === "equipements" || a === "interventions") await q("DELETE FROM documents WHERE entite=$1 AND entite_id=$2", [a === "equipements" ? "equipement" : "intervention", id]);
+    if (a === "equipements") await deleteDocuments("entite='intervention' AND entite_id IN (SELECT id FROM interventions WHERE equipement_id=$1)", [id]);
+    if (a === "equipements" || a === "interventions") await deleteDocuments("entite=$1 AND entite_id=$2", [a === "equipements" ? "equipement" : "intervention", id]);
     await q(`DELETE FROM ${d.table} WHERE id=$1`, [id]);
     await log(ctx, "delete", a, id);
     return json({ ok: true });
@@ -1416,7 +1661,7 @@ async function creerApprentis(ctx, body) {
   return json({ crees }, 201);
 }
 
-const NOUN = { equipements: "équipement", stocks: "article de stock", interventions: "intervention", plans: "plan préventif", lieux: "lieu", categories: "catégorie" };
+const NOUN = { equipements: "équipement", stocks: "article de stock", interventions: "intervention", plans: "plan préventif", compteurs: "compteur", lieux: "lieu", categories: "catégorie" };
 async function proposer(ctx, req, segs) {
   const [a, b, c] = segs, d = RES[a], m = req.method;
   let verbe, cap;
@@ -1424,6 +1669,7 @@ async function proposer(ctx, req, segs) {
   else if (a === "stocks" && c === "transfert") { verbe = "Transfert de stock"; cap = "st.w"; }
   else if (a === "interventions" && c === "pieces") { verbe = "Pièce consommée sur"; cap = "iv.w"; }
   else if (a === "plans" && (c === "generer" || b === "generer-dus")) { verbe = "Générer le préventif de"; cap = "pl.w"; }
+  else if (a === "compteurs" && c === "releves" && m === "POST") { verbe = "Relevé du compteur"; cap = "iv.w"; }
   else if (m === "POST" && !b) { verbe = "Créer"; cap = d.write; }
   else if (m === "PUT" && b && !c) { verbe = "Modifier"; cap = d.write; }
   else if (m === "DELETE" && b && !c) { verbe = "Supprimer"; cap = d.del; }
@@ -1437,7 +1683,7 @@ async function proposer(ctx, req, segs) {
   const avant = {};
   if (row && m === "PUT") for (const k of Object.keys(body)) if (k in d.fields) avant[k] = row[k];
   const label = row ? row.nom || row.titre || row.designation || row.code : body.nom || body.titre || body.designation || "";
-  const resume = `${verbe} ${NOUN[a]}${label ? ` « ${label} »` : ""}`;
+  const resume = `${verbe} ${c === "releves" ? "" : NOUN[a]}${label ? `${c === "releves" ? "" : " "}« ${label} »` : ""}${c === "releves" ? ` : ${body.valeur}${row?.unite ? " " + row.unite : ""}` : ""}`.replace(/\s+/g, " ");
   if (Number((await q("SELECT count(*)::int AS n FROM propositions WHERE user_id=$1 AND statut='en_attente'", [ctx.me.id]))[0].n) >= 50) fail(429, "Trop de propositions en attente : attendez la validation du formateur");
   const r = await q("INSERT INTO propositions (user_id, methode, chemin, donnees, resume) VALUES ($1,$2,$3,$4::jsonb,$5) RETURNING id", [ctx.me.id, m, segs.join("/"), JSON.stringify({ body, avant }), resume]);
   return json({ propose: true, id: r[0].id, message: "Proposition envoyée au formateur : elle sera appliquée après validation." }, 202);
@@ -1446,7 +1692,7 @@ async function appliquer(ctx, prop) {
   const user = fixPerim((await q(`SELECT ${USER_COLS} FROM users WHERE id=$1 AND actif`, [prop.user_id]))[0]);
   if (!user) fail(409, "Le compte de l'apprenti est introuvable ou désactivé");
   const rctx = { me: user, sb: null, sandbox: null, caps: [...SANDBOX_CAPS], replay: true, valideur: `${ctx.me.prenom} ${ctx.me.nom}`.trim() };
-  const url = new URL("https://marcel.local/api/" + prop.chemin);
+  const url = new URL("https://gmao.local/api/" + prop.chemin);
   const req2 = new Request(url, { method: prop.methode, headers: { "x-requested-with": "gmao", "content-type": "application/json" }, body: prop.methode === "DELETE" ? undefined : JSON.stringify(prop.donnees?.body ?? {}) });
   try { return await handle(req2, prop.chemin.split("/").filter(Boolean), url, { me: user, ctx: rctx }); }
   catch (e) { return errorResponse(e); }

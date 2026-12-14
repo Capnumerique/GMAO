@@ -1,4 +1,4 @@
--- Schéma GMAO ITII Picardie (déjà appliqué sur la base Neon itii-gmao)
+-- Schéma de base GMAO Promeo (PostgreSQL) ; les migrations migration-vN.sql sont appliquées ensuite par scripts/migrate.mjs
 CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, nom TEXT NOT NULL, prenom TEXT NOT NULL DEFAULT '', role TEXT NOT NULL CHECK (role IN ('admin','pilote','utilisateur')), password_hash TEXT NOT NULL, actif BOOLEAN NOT NULL DEFAULT TRUE, must_change_password BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login TIMESTAMPTZ);
 CREATE TABLE lieux (id SERIAL PRIMARY KEY, nom TEXT NOT NULL, domaine TEXT NOT NULL CHECK (domaine IN ('pedagogique','batiment')), parent_id INT REFERENCES lieux(id) ON DELETE SET NULL, notes TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE categories (id SERIAL PRIMARY KEY, nom TEXT NOT NULL, domaine TEXT NOT NULL CHECK (domaine IN ('pedagogique','batiment')), UNIQUE (nom, domaine));

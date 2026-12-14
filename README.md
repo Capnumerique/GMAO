@@ -1,29 +1,62 @@
-# MARCEL — GMAO
+# GMAO Promeo
 
-**M**aintenance des **A**teliers, **R**éparations, **C**ontrôles, **É**quipements et **L**ocaux.
 GMAO web (inspirée de DimoMaint MX) pour les équipements pédagogiques (lignes, cellules robots, outillage, matières, stocks) et les bâtiments (chaudière, mobilier…). Charte Promeo.
 
+## Lancer en local (Docker) — nouvelle architecture
+Trois conteneurs (`docker-compose.yml`) : `db` (PostgreSQL 16, volume, non exposé) · `api` (Node : API + authentification, applique les migrations au démarrage) · `web` (nginx : site statique + proxy `/api`).
+```powershell
+copy .env.example .env      # puis remplacer les valeurs (POSTGRES_PASSWORD, JWT_SECRET ≥ 32 car., SETUP_CODE)
+docker compose up -d --build
+# ouvrir http://localhost:8080 et saisir le SETUP_CODE pour créer le premier administrateur
+docker compose logs -f api
+```
+Tests : `npm ci && npm test` (API testée sur PostgreSQL WASM, sans Docker).
+
+### E-mails (récapitulatif quotidien)
+
+Envoi par SMTP, avec n'importe quel serveur (variables `SMTP_*`, `MAIL_FROM`, `APP_URL` dans `.env`, voir `.env.example`). Le récapitulatif part tous les jours ouvrés à 7 h 30 (heure de Paris), planifié dans le conteneur `api` (plus de GitHub Actions). Pour tester en local sans vrai serveur : `docker compose --profile dev up -d`, `SMTP_HOST=mailpit` et `SMTP_PORT=1025`, puis lire les messages sur http://localhost:8025. L'API Brevo reste un repli si `SMTP_HOST` est vide.
+
 ## Architecture
-- **Une seule Neon Function** (`src/index.mjs`) sert l'API (`src/api.mjs`) et le site embarqué (`public/`).
-- **Neon Postgres** : `schema.sql` puis `migration-v2.sql` … `migration-v12.sql` dans l'ordre (déjà appliquées en production).
-- **GitHub Actions** (`.github/workflows/deploy.yml`) : tests → build → `neon functions deploy`.
-- Aucun hébergeur tiers, aucun service payant hors Neon.
+- **`db`** : PostgreSQL 16 ; `schema.sql` puis `migration-vN.sql` sont appliqués au démarrage de l'API par `scripts/migrate.mjs` (une fois chacun, suivi dans `schema_migrations`).
+- **`api`** : `src/server.mjs` sert `/api/*` (authentification JWT en cookie, droits, documents sur volume, récapitulatif e-mail planifié). `src/api.mjs` ne dépend d'aucun hébergeur ; seul `src/db.mjs` connaît le pilote PostgreSQL.
+- **`web`** : nginx sert `public/` et relaie `/api` (limitation de débit, en-têtes de sécurité). C'est ce conteneur qu'il faut placer derrière le proxy Promeo.
 
 ## Profils
 admin · pilote · technicien · formateur · apprenant · utilisateur · lecteur · prestataire — plus un **périmètre** (tout / pédagogique / bâtiment) et une **date d'expiration** par compte. Verrouillage 15 min après 5 échecs.
+
+## Import / export
+Équipements : bouton « Import CSV » (aperçu des lignes valides et des erreurs avant d'importer ; modèle téléchargeable ; 500 lignes max ; sites, espaces et catégories créés au besoin). « Imprimer / PDF » sur les listes et les fiches (équipement, intervention) : choisir « Enregistrer au format PDF » dans la boîte d'impression du navigateur.
+
+## Compteurs et préventif conditionnel
+Un **compteur** (heures de fonctionnement, cycles, kilomètres…) se crée sur la fiche d'un équipement (« + Compteur ») ; sa valeur ne change que par des **relevés** historisés (bouton « Relevé », sur la fiche ou dans Maintenance préventive › Compteurs ; une valeur inférieure n'est acceptée qu'en cochant « Correction »). Un **plan préventif** se déclenche au calendrier (périodicité en jours), sur un compteur (« tous les 500 h »), ou les deux : le premier seuil atteint crée l'intervention, puis les deux échéances repartent (le seuil suivant est calculé depuis la valeur du relevé). Un relevé qui atteint un seuil crée l'intervention immédiatement ; le contrôle quotidien du tableau de bord rattrape les autres cas. Les contrôles réglementaires restent obligatoirement au calendrier. Le récapitulatif e-mail et le tableau de bord tiennent compte des seuils atteints ; les bacs à sable (copie de la production et scénarios, clé `compteurs`) les gèrent aussi.
+
+## Position GPS et signature du demandeur
+À la déclaration d'une intervention, le bouton « Utiliser ma position » enregistre les coordonnées GPS (avec leur précision) pour retrouver l'endroit de la panne ; la fiche propose un lien « Voir sur la carte » (OpenStreetMap, nouvel onglet). **La position n'est jamais demandée automatiquement** : seulement sur clic, et le navigateur redemande l'autorisation ; elle peut être retirée. Les équipements ont aussi une latitude/longitude (saisie ou bouton). Le demandeur signe sa demande en dessinant (doigt, souris, stylet) ou avec le bouton « Signer avec mon nom » (alternative clavier) ; une demande déjà créée peut être signée depuis sa fiche (bouton « Signer »). Une signature est unique et non modifiable ; elle est enregistrée en PNG dans une table à part (`interventions_signatures`). Nécessite `geolocation=(self)` dans `Permissions-Policy` (déjà réglé dans `docker/web/security-headers.conf` ; à reporter si le proxy Promeo réécrit ces en-têtes) et HTTPS (le navigateur refuse la géolocalisation en HTTP hors localhost).
+**RGPD** : la position et la signature sont des données personnelles : à inscrire au registre des traitements (finalité : localiser la panne, tracer la prise en charge ; accès limité aux utilisateurs de l'application ; conservées avec l'intervention, supprimées avec elle).
+
+## Accessibilité
+Mise en conformité interne RGAA 4 / WCAG 2.1 AA faite (lien d'évitement, navigation et fenêtres au clavier, formulaires et erreurs annoncés, titres de page, contrastes, graphiques avec alternative textuelle, animations réductibles). **Pas encore d'audit officiel** : état, écarts connus et procédure de contrôle dans [`docs/ACCESSIBILITE.md`](docs/ACCESSIBILITE.md).
+
+## Performance (mesurée)
+Test de charge sur 5 000 équipements, 25 000 interventions, 3 000 articles de stock et 6 000 plans préventifs, 100 utilisateurs simultanés : médiane 0,16 s, pire 5 % sous 0,9 s, 67 requêtes/s, aucune erreur (avant optimisation : médiane 2,5 s, pire 5 % à 7 s). Mesure faite sur un poste de développement, générateur de charge sur la même machine : à refaire sur la VM cible.
+Ce qui l'explique :
+- **Pagination** : les listes (équipements, interventions, stocks) chargent 200 lignes (`?limit=N`, 1 à 5 000, 2 000 par défaut) ; l'en-tête `x-total-count` donne le total, le bouton « Afficher plus » charge la suite. L'export CSV recharge toutes les lignes filtrées (5 000 max).
+- **Compression** gzip par nginx (une liste passe d'environ 1,3 Mo à 130 Ko).
+- **Index** de la migration `migration-v14.sql` (interventions, équipements, plans préventifs, lieux, mouvements de stock).
+- **Cache de 30 s** sur la page Coûts, vidé à chaque écriture (jamais de montant périmé).
+Limite connue : les listes déroulantes de choix d'un équipement restent plafonnées à 2 000 lignes (une recherche à la saisie sera nécessaire au-delà).
 
 ## Pédagogie
 Bacs à sable isolés (`sandbox_id`), alimentés par un **scénario** (JSON) et/ou une copie du parc réel ; comptes apprenants rattachés à un bac ; bilan par apprenant ; réinitialisation en un clic.
 
 ## Terrain
-QR code par équipement (lien `#/e/CODE`), planche d'étiquettes imprimable, scan caméra (si le navigateur le permet), bouton « Signaler » mobile, installable (PWA, sans mode hors ligne).
+QR code par équipement (lien `#/e/CODE`), planche d'étiquettes imprimable, scan caméra (si le navigateur le permet), bouton « Signaler » mobile, installable (PWA ; hors connexion, seule la coquille de l'application s'affiche, les données exigent le réseau).
 
-## Mise en service
-1. Créer sur GitHub les secrets du dépôt : `NEON_API_KEY` (clé **limitée au projet**), `JWT_SECRET` (≥ 32 caractères aléatoires), `SETUP_CODE`, `CRON_TOKEN`, `BREVO_API_KEY`, `MAIL_FROM`, `MAIL_FROM_NAME`.
-2. Pousser sur `main` : le workflow déploie et vérifie `/api/health`.
-3. Ouvrir l'URL de la fonction, saisir le `SETUP_CODE` : création du premier administrateur (possible uniquement tant qu'aucun compte n'existe).
-
-URL : `https://br-wild-haze-b99xyita-marcel.compute.c-7.eu-central-1.aws.neon.tech/`  *(motif déduit de la doc Neon — à vérifier dans la console après le premier déploiement)*
+## Mise en service (VM Debian 12 + Docker)
+1. Copier le dossier sur la VM, créer `.env` à partir de `.env.example` (mots de passe et `JWT_SECRET` aléatoires, `SETUP_CODE`, `APP_URL`, `SMTP_*`), puis `docker compose up -d --build`.
+2. Brancher le proxy Promeo sur le port du conteneur `web` (`WEB_PORT`, 8080 par défaut) ; le site doit être servi en HTTPS (cookie `Secure`). Dans `docker/web/nginx.conf`, resserrer `set_real_ip_from` sur l'adresse du proxy.
+3. Ouvrir le site, saisir le `SETUP_CODE` : création du premier administrateur (possible uniquement tant qu'aucun compte n'existe).
+4. Sauvegardes : `./scripts/backup.sh /var/backups/marcel` (base `pg_dump` + documents, rotation de 14 copies ; à planifier en cron, voir l'en-tête du script). Restauration : `./scripts/restore.sh <dump> [<archive documents>]`. Copier les sauvegardes hors de la VM.
 
 ## Développement
 Guide complet pour reprendre le projet : [`docs/PRISE-EN-MAIN.md`](docs/PRISE-EN-MAIN.md).
@@ -31,4 +64,4 @@ Guide complet pour reprendre le projet : [`docs/PRISE-EN-MAIN.md`](docs/PRISE-EN
 `npm ci && npm test` (API testée sur Postgres WASM) · `npm run demo` (serveur local en mémoire sur :8787, code d'initialisation `code123`).
 
 ## Préventif automatique
-Les plans échus sont générés à l'ouverture du tableau de bord (production), sans doublon. Un déclencheur planifié Neon pourra être ajouté plus tard.
+Les plans échus sont générés à l'ouverture du tableau de bord (production), sans doublon. Le récapitulatif e-mail est planifié dans le conteneur `api`.

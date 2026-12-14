@@ -1,4 +1,4 @@
--- MARCEL v12 : coordonnées des sites (carte 3D)
+-- GMAO Promeo v12 : coordonnées des sites (carte 3D)
 ALTER TABLE lieux ADD COLUMN IF NOT EXISTS lat NUMERIC(8,5);
 ALTER TABLE lieux ADD COLUMN IF NOT EXISTS lon NUMERIC(8,5);
 UPDATE lieux SET lat = 49.89400, lon = 2.29600 WHERE parent_id IS NULL AND lat IS NULL AND lower(nom) = 'amiens';

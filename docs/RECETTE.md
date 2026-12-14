@@ -1,0 +1,71 @@
+# GMAO Promeo — Recette locale (tests manuels)
+
+But : tester toute l'application à la main, en local, avec des données réalistes et un compte par profil.
+
+## 1. Préparer
+
+Pile Docker démarrée (`docker compose up -d --build`), puis charger le jeu de données :
+
+```powershell
+docker compose cp scripts/seed-recette.mjs api:/app/scripts/seed-recette.mjs
+docker compose exec api node scripts/seed-recette.mjs
+```
+
+Pour tout retirer (et seulement les données de recette) : la même commande avec `--purge`. Le script refuse de tourner si `APP_URL` n'est pas une adresse locale. Il est à recopier dans le conteneur après chaque `docker compose up --build` (il n'est pas dans l'image, volontairement).
+
+Ce qui est chargé (tout est repérable : `@recette.local`, `REC-…`, `REC …`) :
+- **Comptes** `<profil>@recette.local` : `admin`, `responsable`, `pilote`, `technicien`, `formateur`, `apprenant` (dans le bac à sable « REC Groupe A »), `apprenant-prod` (mode production → propositions), `utilisateur`, `lecteur`, `prestataire`. Mot de passe de test commun : constante `MOT_DE_PASSE_TEST` en tête de `scripts/seed-recette.mjs`.
+- 5 espaces (Beauvais, Compiègne), 10 équipements (garantie expirée, qui expire bientôt, en panne, hors service, avec GPS…), 5 articles dont un sous le seuil d'alerte.
+- 2 compteurs avec relevés, 7 plans (un en retard, un réglementaire en retard, un sur compteur à 15 h du seuil…). Les deux plans en retard sont transformés en interventions dès la première ouverture du tableau de bord (comportement normal : leur échéance repart alors d'une période).
+- 12 interventions dans tous les statuts (urgente avec GPS, en retard, confiée au prestataire, terminées avec pièces / temps / sous-traitance), un modèle, une section avec taux horaire, un budget, un scénario et un bac à sable.
+
+Site : http://localhost:8080 · E-mails envoyés : http://localhost:8025 (Mailpit).
+
+## 2. Parcours à tester
+
+Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, étapes).
+
+**Droits et profils**
+- [ ] Se connecter avec chaque profil : le menu change (lecteur = consultation, prestataire = ses interventions seulement, technicien = bâtiment seulement, formateur = pédagogie seulement).
+- [ ] `utilisateur` : déclarer une panne, ne voir / commenter que ses demandes.
+- [ ] Verrouillage : 5 mauvais mots de passe sur un compte → bloqué 15 min.
+
+**Équipements et QR**
+- [ ] Liste, filtres, recherche, fiche complète (garantie, contrat, fournisseur, coûts, historique, documents).
+- [ ] Ajouter une photo / un document sur une fiche.
+- [ ] Étiquettes QR : imprimer une planche ; ouvrir `http://localhost:8080/#/e/REC-BAT-001`.
+- [ ] Import CSV : télécharger le modèle, importer avec une ligne fausse (aperçu des erreurs).
+
+**Interventions**
+- [ ] Déclarer une demande avec « Utiliser ma position » et une signature dessinée ; puis une avec « Signer avec mon nom ».
+- [ ] Signer une demande existante depuis sa fiche (bouton « Signer »), vérifier qu'on ne peut pas signer deux fois.
+- [ ] Faire passer une intervention de « demandée » à « terminée » : affectation, pièces consommées (le stock baisse), check-list, durée, clôture.
+- [ ] Le prestataire ne voit que « Révision P2 chaudière ».
+
+**Préventif et compteurs**
+- [ ] Maintenance préventive : plans en retard, réglementaires, « bientôt ».
+- [ ] Saisir un relevé de 1 500 h sur le compresseur → l'intervention « Vidange compresseur » est créée tout de suite.
+- [ ] Relevé inférieur refusé sauf en cochant « Correction ».
+
+**Stocks** : alerte sur la courroie (2 ≤ 3), entrée / sortie par zone, répartition par zone.
+
+**Statistiques et coûts** : MTTR, équipements les plus en panne, coûts par équipement (pièces + main-d'œuvre + sous-traitance), budget de Beauvais, export CSV, impression PDF.
+
+**Pédagogie** (compte `formateur`, puis `apprenant`, puis `apprenant-prod`)
+- [ ] Le formateur voit le bac à sable « REC Groupe A », le scénario, le bilan des apprenants ; créer des apprentis par lot.
+- [ ] `apprenant` : travaille dans son bac à sable, rien n'apparaît en production.
+- [ ] `apprenant-prod` : ses modifications deviennent des propositions ; le formateur les valide ou les refuse.
+- [ ] Réinitialiser le bac à sable.
+
+**E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
+
+**Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.
+
+## 3. Mobile, GPS et caméra
+
+- **Sur le PC** : outils de développement du navigateur (F12) › mode appareil mobile ; onglet **Sensors** pour simuler une position GPS. C'est le moyen le plus simple de tester l'affichage téléphone et le GPS.
+- **Sur un vrai téléphone** : en HTTP sur le réseau local (`http://<IP du PC>:8080`), la connexion échoue (cookie `Secure`) et le navigateur bloque GPS et caméra : ces fonctions exigent HTTPS. Pour un test réel, attendre la VM en HTTPS, ou (Android, Chrome, test uniquement) activer `chrome://flags/#unsafely-treat-insecure-origin-as-secure` pour `http://<IP du PC>:8080` et ouvrir le port 8080 dans le pare-feu Windows.
+
+## 4. Après la recette
+
+`--purge` retire tout le jeu de données ; les comptes et données créés à la main pendant les tests restent (à supprimer depuis l'interface).

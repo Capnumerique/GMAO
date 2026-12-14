@@ -1,4 +1,4 @@
-// Point d'entrée Neon Function : API + site statique embarqué
+// Point d'entrée « tout-en-un » (API + site embarqué) : utilisé par les tests et la démo locale. En production, api = src/server.mjs, site = nginx.
 import { api } from "./api.mjs";
 import assets from "../dist/assets.mjs";
 
@@ -8,7 +8,7 @@ const SEC = {
   "x-frame-options": "DENY",
   "strict-transport-security": "max-age=31536000; includeSubDomains",
   "permissions-policy": "camera=(self), microphone=(), geolocation=()",
-  "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 const decoded = new Map();
 const asset = (path) => {

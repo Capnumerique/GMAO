@@ -1,16 +1,9 @@
-// Remplace le pilote Neon par PGlite (Postgres en WASM) pour les tests
+// Remplace le pilote `pg` par PGlite (Postgres en WASM) pour les tests
 import { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
 const db = new PGlite();
-await db.exec(fs.readFileSync(new URL("../schema.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v2.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v3.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v4.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v5.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v6.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v8.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v9.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v10.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v11.sql", import.meta.url), "utf8"));
-await db.exec(fs.readFileSync(new URL("../migration-v12.sql", import.meta.url), "utf8"));
-export const neon = () => ({ query: async (t, p) => (await db.query(t, p)).rows });
+const load = (f) => db.exec(fs.readFileSync(new URL("../" + f, import.meta.url), "utf8"));
+await load("schema.sql");
+for (const v of [2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16]) await load(`migration-v${v}.sql`); // v7 (données de référence) volontairement exclue
+class Pool { async query(t, p) { return await db.query(t, p); } }
+export default { Pool };

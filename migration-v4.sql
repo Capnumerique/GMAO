@@ -1,4 +1,4 @@
--- MARCEL v4 : section des apprentis + file de validation des modifications proposées par les apprentis
+-- GMAO Promeo v4 : section des apprentis + file de validation des modifications proposées par les apprentis
 ALTER TABLE users ADD COLUMN section TEXT;
 CREATE TABLE propositions (
   id SERIAL PRIMARY KEY,

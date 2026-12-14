@@ -1,7 +1,7 @@
 {
- "name": "MARCEL — GMAO",
- "short_name": "MARCEL",
- "description": "Maintenance des Ateliers, Réparations, Contrôles, Équipements et Locaux",
+ "name": "GMAO Promeo",
+ "short_name": "GMAO",
+ "description": "Gestion de maintenance des équipements pédagogiques et des bâtiments",
  "start_url": "/",
  "scope": "/",
  "display": "standalone",

@@ -415,3 +415,117 @@ th{background:linear-gradient(180deg,#e9f2f7,#dce9f0)}
 }
 @media(max-height:820px){.stage3d{height:clamp(380px,calc(100vh - 250px),620px)}.mside p{display:none}}
 .compass{right:auto;left:18px}
+
+/* ===================================================================
+   DA v2 — affinage de l'identité Promeo (couche finale, facile à retirer)
+   Même palette et même police ; plus d'air, en-tête plus fin, focus visibles.
+   =================================================================== */
+:root{
+  --hh:68px; --radius:12px;
+  --shadow:0 1px 2px rgba(1,42,60,.05),0 4px 14px rgba(1,42,60,.06);
+  --focus:0 0 0 3px rgba(14,163,221,.45);
+}
+body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+
+/* En-tête plus fin */
+.topbar{padding:.35rem 1.5rem;gap:1rem;box-shadow:0 1px 0 rgba(255,255,255,.08) inset,0 2px 10px rgba(1,42,60,.25)}
+.brand{gap:.8rem}
+.brand img{height:52px;width:52px;border-width:0;border-radius:10px;box-shadow:0 0 0 2px rgba(255,255,255,.9)}
+.brand b{font-size:2rem;letter-spacing:.06em}
+.brand .bn{gap:.6rem}
+.brand em{font-size:.95rem}
+.brand small{font-size:.7rem;max-width:52ch;opacity:.75}
+.userbox{gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
+.userbox button{padding:.2rem .75rem;font-size:.88rem;transition:background .15s,border-color .15s}
+.userbox button:hover{border-color:#fff}
+@media(max-width:1180px){.brand small{display:none}.topbar{flex-wrap:wrap}}
+
+/* Fond de page plus calme (la trame de quadrillage fatiguait) */
+main{background-image:none;background:linear-gradient(180deg,#f1f6f9 0,var(--g3) 240px)}
+.pagehead{margin-bottom:1.25rem}
+.pagehead h1{font-size:1.6rem;letter-spacing:.01em}
+
+/* Cartes, tableaux, filtres */
+.card,.filters,.tablewrap,.kpi{border-color:#e1e9ee}
+.card{padding:1.15rem 1.3rem}
+th{background:#eef4f8;font-size:.74rem;text-transform:uppercase;letter-spacing:.06em;color:var(--g1);border-bottom:1px solid var(--line)}
+td{padding:.7rem .85rem}
+tbody tr:nth-child(even) td{background:transparent}
+tr[data-act]:hover td{background:#eaf5fb}
+tbody tr:last-child td{border-bottom:0}
+.tablewrap{box-shadow:var(--shadow)}
+
+/* Boutons et champs : focus clavier visible, états plus nets */
+.btn{transition:background .15s,box-shadow .15s,transform .12s}
+.btn:hover{box-shadow:0 3px 10px rgba(1,91,125,.25)}
+.btn:active{transform:translateY(1px)}
+.btn.sec:hover{box-shadow:none}
+a:focus-visible,button:focus-visible,select:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:none;box-shadow:var(--focus)}
+.filters input:focus,.field input:focus,.field select:focus,.field textarea:focus{outline:none;box-shadow:var(--focus);border-color:var(--brand)}
+.seg button{transition:background .15s,color .15s}
+
+/* Menu latéral : actif plus lisible, défilement discret */
+nav.side{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.25) transparent}
+nav.side a{padding:.5rem .75rem;font-size:.94rem}
+nav.side a.on{background:rgba(14,163,221,.2);box-shadow:none}
+nav.side .sep{font-size:.68rem;text-transform:uppercase;letter-spacing:.14em}
+
+/* Fenêtres modales */
+.modal{border-top-width:4px;border-radius:16px}
+.overlay{backdrop-filter:blur(2px)}
+
+/* Page de connexion */
+@media(prefers-reduced-motion:reduce){.btn{transition:none}}
+@media(max-width:820px){
+  .topbar{position:static;padding:.4rem .75rem}
+  .userbox{gap:.3rem;justify-content:flex-start;width:100%}
+  .userbox button{padding:.1rem .6rem;font-size:.8rem;min-height:36px}
+}
+
+/* Priorité / criticité « haute » : ambre, pour la distinguer du statut « en cours » (bleu) */
+.b-amb{background:#fdefc4;color:#6b4700}
+.badge{letter-spacing:.01em}
+/* Page Utilisateurs & co : encarts d'aide plus discrets */
+.card ul.small,.card .small{line-height:1.5}
+
+/* Impression / export PDF des fiches (navigateur : Imprimer → Enregistrer au format PDF) */
+@media print{
+  @page{margin:12mm}
+  body:has(#modal .overlay) .layout,body:has(#modal .overlay) .topbar{display:none!important}
+  #modal .overlay{position:static;background:none;padding:0;overflow:visible;backdrop-filter:none;animation:none}
+  #modal .modal{box-shadow:none;border-radius:0;width:100%;max-width:none;animation:none;padding:0}
+  .modalhead .x,.qbar,.modal .actions,.filters input[type=file]{display:none!important}
+  .badge{border:1px solid #999}
+  a{color:inherit;text-decoration:none}
+  table{page-break-inside:auto}tr{page-break-inside:avoid}
+}
+
+/* ===================================================================
+   v16 · Accessibilité (RGAA 4 / WCAG 2.1 AA)
+   =================================================================== */
+/* Gris secondaire plus foncé : 5,3:1 sur le fond des cartes (4,15:1 avant). */
+:root{--g2:#5A646A;--focus:0 0 0 2px #fff,0 0 0 5px #014560}
+/* Lien d'évitement : invisible tant qu'il n'a pas le focus, première cible de la tabulation. */
+.skip{position:absolute;left:.75rem;top:-4rem;z-index:200;background:#fff;color:var(--deep);padding:.6rem 1rem;border-radius:10px;font-weight:700;text-decoration:underline;box-shadow:0 4px 16px rgba(1,42,60,.35)}
+.skip:focus{top:.6rem}
+/* Texte réservé aux lecteurs d'écran. */
+.sr{position:absolute!important;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+/* Cibles de focus : anneau net sur fond clair, anneau blanc sur les fonds sombres (en-tête, menu, bandeau). */
+main:focus,.modal:focus,#view:focus{outline:none;box-shadow:none}
+tr[data-act]:focus-visible,.cal .day:focus-visible{outline:3px solid #014560;outline-offset:-3px;box-shadow:none;background:#eaf5fb}
+.topbar a:focus-visible,.topbar button:focus-visible,.topbar select:focus-visible,nav.side a:focus-visible,.hero a:focus-visible,.hero button:focus-visible{box-shadow:0 0 0 2px #012A3C,0 0 0 5px #fff}
+.tile:focus-visible,.mtag:focus-visible{outline:3px solid #fff;box-shadow:0 0 0 6px #012A3C}
+.err{border-left:4px solid #a3000f}
+/* Jours hors du mois et pastilles d'icônes du menu : contraste suffisant (texte 4,5:1, icônes 3:1). */
+.cal .day.out{color:#5A646A}
+nav.side a{--chip:#0a7fb0}
+nav.side a[data-nav=equipements]{--chip:#9a6200}nav.side a[data-nav=couts]{--chip:#a66b00}nav.side a[data-nav=preventif],nav.side a[data-nav=validations]{--chip:#1f7a52}
+/* Mouvement : aucune animation ni transition pour qui le demande (en plus des règles ciblées plus haut). */
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+/* Mode contraste forcé de Windows : les contours restent visibles. */
+@media(forced-colors:active){.btn,.badge,.chip,.seg button{border:1px solid ButtonText}.seg button.on,nav.side a.on{outline:2px solid Highlight}}
+/* v16 : position GPS et signature */
+.geo,.sigpad{margin:.9rem 0;padding:.75rem .9rem;border:1px solid var(--line);border-radius:12px;background:#f7fafc}
+.sigpad canvas{display:block;width:100%;max-width:520px;height:auto;aspect-ratio:3/1;border:2px dashed var(--g2);border-radius:10px;background:#fff;touch-action:none;cursor:crosshair}
+.sigfig{margin:0 0 1rem}.sigfig img{display:block;max-width:100%;height:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
+[hidden]{display:none!important}

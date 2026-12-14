@@ -1,0 +1,66 @@
+# GMAO Promeo — base (db) + API & authentification (api) + web (nginx)
+name: marcel
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-marcel}
+      POSTGRES_USER: ${POSTGRES_USER:-marcel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?définir POSTGRES_PASSWORD dans .env}
+    volumes:
+      - marcel-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [interne]          # aucun port publié : joignable uniquement par l'API
+
+  api:
+    build: { context: ., dockerfile: docker/api.Dockerfile }
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-marcel}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-marcel}
+      JWT_SECRET: ${JWT_SECRET:?définir JWT_SECRET (32 car. min) dans .env}
+      SETUP_CODE: ${SETUP_CODE:?définir SETUP_CODE dans .env}
+      CRON_TOKEN: ${CRON_TOKEN:-}
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-GMAO Promeo}
+      STORAGE_LIMIT_MB: ${STORAGE_LIMIT_MB:-5120}
+    volumes:
+      - marcel-docs:/data/documents
+    networks: [interne]
+
+  web:
+    build: { context: ., dockerfile: docker/web.Dockerfile }
+    restart: unless-stopped
+    depends_on: [api]
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    networks: [interne]
+
+  # Boîte mail factice pour tester en local (profil « dev ») : docker compose --profile dev up -d
+  # puis SMTP_HOST=mailpit, SMTP_PORT=1025 dans .env ; les messages se lisent sur http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:latest
+    profiles: [dev]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks: [interne]
+
+volumes:
+  marcel-db:
+  marcel-docs:
+networks:
+  interne:
