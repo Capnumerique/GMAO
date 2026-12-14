@@ -27,6 +27,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:?définir JWT_SECRET (32 car. min) dans .env}
       SETUP_CODE: ${SETUP_CODE:?définir SETUP_CODE dans .env}
       CRON_TOKEN: ${CRON_TOKEN:-}
+      MFA_ROLES: ${MFA_ROLES:-}
+      JOURNAL_KEY: ${JOURNAL_KEY:-}
       APP_URL: ${APP_URL:-http://localhost:8080}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}

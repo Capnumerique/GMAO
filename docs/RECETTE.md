@@ -79,6 +79,12 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] Récapitulatif e-mail : un bloc par palier (rouge « en retard » et « 7 jours », orange « 15 jours », bleu « 30 jours »), avec « J-n » ou « n j de retard ».
 - [ ] Statistiques : « Disponibilité du parc » et « MTBF » en tête ; colonnes Dispo. et MTBF dans le tableau par site et dans « Équipements les plus en panne ». Une panne non clôturée fait baisser la disponibilité à mesure que le temps passe.
 
+**Double authentification et journal** (compte `pilote`, puis `admin`)
+- [ ] Menu « Sécurité » › activer : mot de passe, QR code à scanner (ou clé saisie à la main), code à 6 chiffres, puis 10 codes de secours affichés une seule fois.
+- [ ] Se déconnecter puis se reconnecter : un second écran demande le code. Un code de secours fonctionne une fois ; le même code TOTP deux fois de suite est refusé.
+- [ ] Admin › Utilisateurs › fiche d'un utilisateur › « Réinitialiser la double authentification » : il peut se reconnecter sans code.
+- [ ] Journal › « Vérifier l'intégrité » (admin) : « Chaîne intègre » avec l'empreinte de tête. Variante : ajouter `MFA_ROLES=admin` dans `.env`, relancer `docker compose up -d` : l'admin doit configurer la double authentification avant d'accéder à l'application.
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.

@@ -253,11 +253,42 @@ function authScreen(title, intro, fields, submit, onSubmit) {
 }
 const loginScreen = () => authScreen('Connexion', 'GMAO — équipements pédagogiques et bâtiments', [
   { k: 'email', label: 'Email ou identifiant', req: true, ac: 'username' }, { k: 'password', label: 'Mot de passe', type: 'password', req: true, ac: 'current-password' }], 'Se connecter',
-  async (d) => { await api('auth/login', 'POST', d); await boot(); });
+  async (d) => { const r = await api('auth/login', 'POST', d); if (r && r.mfa) return mfaLoginScreen(d); await boot(); });
+function mfaLoginScreen(creds) {
+  authScreen('Vérification en deux étapes', 'Saisissez le code à 6 chiffres affiché par votre application d’authentification, ou un code de secours.',
+    [{ k: 'code', label: 'Code de vérification', req: true, ac: 'one-time-code' }], 'Valider',
+    async (d) => { await api('auth/login', 'POST', { ...creds, code: d.code }); await boot(); });
+  const i = $('#af input'); if (i) i.setAttribute('inputmode', 'numeric');
+}
 const setupScreen = () => authScreen('Initialisation', "Création du premier compte administrateur. Le code d'initialisation vous a été remis séparément.", [
   { k: 'code', label: "Code d'initialisation", type: 'password', req: true }, { k: 'prenom', label: 'Prénom', ac: 'given-name' }, { k: 'nom', label: 'Nom', req: true, ac: 'family-name' },
   { k: 'email', label: 'Email', type: 'email', req: true, ac: 'email' }, { k: 'password', label: 'Mot de passe (10 caractères min.)', type: 'password', req: true }], 'Créer le compte administrateur',
   async (d) => { await api('setup', 'POST', d); await boot(); });
+function mfaRequiredScreen() {
+  closeModal(); document.title = `Double authentification · ${APP_NAME}`;
+  $('#app').innerHTML = `<main class="authwrap" id="view" tabindex="-1"><div class="authcard"><img class="logo" src="/promeo.jpg" alt="UIMM Promeo — La Fabrique de l'Avenir">
+    <h1 style="margin-top:.25rem">Double authentification obligatoire</h1><p class="small">Pour votre profil, la double authentification est obligatoire. Configurez une application d’authentification (FreeOTP, Google Authenticator, Microsoft Authenticator…) pour continuer.</p>
+    <button class="btn" style="width:100%;margin-top:.5rem" data-act="mfa-setup">Configurer maintenant</button><button class="btn sec" style="width:100%;margin-top:.5rem" data-act="logout">Se déconnecter</button></div></main>`;
+  const b = $('#view [data-act="mfa-setup"]'); if (b) b.focus();
+}
+function mfaSetup() {
+  formModal({ title: 'Activer la double authentification', submit: 'Générer la clé', fields: [{ k: 'password', label: 'Votre mot de passe', type: 'password', req: true, ac: 'current-password' }],
+    note: 'Étape 1 sur 3 : confirmez votre mot de passe. Vous aurez besoin d’une application d’authentification sur votre téléphone (FreeOTP, Google Authenticator, Microsoft Authenticator…).',
+    onSubmit: async (d) => {
+      const r = await api('auth/mfa/setup', 'POST', { password: d.password });
+      let qr = ''; try { if (typeof qrcode === 'function') { const q = qrcode(0, 'M'); q.addData(r.otpauth); q.make(); qr = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }).replace('<svg', '<svg role="img" aria-label="QR code de configuration" style="width:180px;height:180px;background:#fff"'); } } catch { /* clé saisie à la main */ }
+      formModal({ title: 'Activer la double authentification', submit: 'Activer', fields: [{ k: 'code', label: 'Code à 6 chiffres affiché par l’application', req: true, ac: 'one-time-code' }],
+        note: 'Étape 2 sur 3 : scannez le QR code avec l’application, ou saisissez la clé à la main, puis entrez le code affiché.',
+        extra: `<div style="text-align:center;margin:.5rem 0">${qr}<p class="small">Clé de configuration : <b style="letter-spacing:.08em">${esc(r.secret.replace(/(.{4})/g, '$1 ').trim())}</b></p></div>`,
+        onSubmit: async (d2) => { const a = await api('auth/mfa/enable', 'POST', { code: d2.code }); mfaCodes(a.codes, true); } });
+      const c = $('#f input[name=code]'); if (c) c.setAttribute('inputmode', 'numeric');
+    } });
+}
+function mfaCodes(codes, boot0) {
+  openModal(`${head('Codes de secours')}<p>${boot0 ? 'Étape 3 sur 3 : la double authentification est activée. ' : ''}Conservez ces 10 codes dans un endroit sûr (gestionnaire de mots de passe, coffre). Chacun ne fonctionne <b>qu’une seule fois</b> et remplace l’application si vous perdez votre téléphone. Ils ne seront plus affichés.</p>
+    <pre style="font-size:1.1rem;columns:2;background:var(--card,#f4f7f9);padding:.8rem;border-radius:8px" tabindex="0" aria-label="Codes de secours">${codes.map(esc).join('\n')}</pre>
+    <div class="actions"><button class="btn" data-act="${boot0 ? 'mfa-done' : 'close'}">J’ai noté mes codes</button></div>`);
+}
 const pwScreen = () => authScreen('Nouveau mot de passe', 'Pour des raisons de sécurité, choisissez votre mot de passe personnel.', [
   { k: 'current', label: 'Mot de passe actuel (temporaire)', type: 'password', req: true, ac: 'current-password' }, { k: 'next', label: 'Nouveau mot de passe (10 caractères min.)', type: 'password', req: true },
   { k: 'again', label: 'Confirmer', type: 'password', req: true }], 'Enregistrer',
@@ -283,7 +314,7 @@ async function shell() {
   const banner = isAppPrenti() ? `<div class="sbbanner" role="status"><b>Mode apprenti</b> — vos modifications sont envoyées au formateur : elles ne s’appliquent qu’après sa validation. <a href="#/validations">Suivre mes propositions</a></div>` : S.sandbox ? `<div class="sbbanner" role="status"><b>Bac à sable : ${esc(S.sandbox.nom)}</b> — données fictives, sans effet sur la production.${S.sandbox.consignes || S.sandbox.description ? ' <button class="btn sm sec" data-act="consignes">Consignes</button>' : ''}</div>` : '';
   $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><div class="bt"><div class="bn"><b>GMAO</b><em>Promeo</em></div><small>${esc(SIGLE)}</small></div></a><div class="sp"></div>
     <div class="userbox">${sbSel}<button data-act="scan" class="scanbtn" aria-label="Scanner un QR code">Scanner</button><span class="who">${esc(S.user.prenom)} ${esc(S.user.nom)} · <span class="badge b-mag">${esc(L.role[S.user.role])}</span></span>
-    <button data-act="notif">Notifications</button><button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
+    <button data-act="notif">Notifications</button><button data-act="mfa" title="Double authentification">Sécurité</button><button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
     <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${icon(k)}<span>${esc(k === 'validations' && !can('valider') ? 'Mes propositions' : l)}</span>${k === 'validations' && S.pending ? ` <span class="badge b-warn">${S.pending}</span>` : ''}</a>`).join('')}</nav><main id="view" tabindex="-1"></main></div>
     ${can('iv.c') || can('iv.w') ? '<button class="fab" data-act="iv-new" aria-label="Signaler un problème">+ Signaler</button>' : ''}`;
 }
@@ -1124,9 +1155,9 @@ function usForm(id) {
       { k: 'notif', label: 'Recevoir le récapitulatif quotidien par e-mail', type: 'checkbox', def: true },
       { k: 'sandbox_id', label: 'Bac à sable (apprentis)', type: 'select', options: sbOpts, hint: adm ? 'Vide = l’apprenti travaille sur le parc réel, ses modifications étant soumises à validation' : '' },
       { k: 'expire_le', label: 'Expiration du compte', type: 'date', hint: 'Facultatif' },
-      ...(id ? [{ k: 'actif', label: 'Compte actif', type: 'checkbox' }, { k: 'deverrouiller', label: 'Déverrouiller le compte', type: 'checkbox' }] : []),
+      ...(id ? [{ k: 'actif', label: 'Compte actif', type: 'checkbox' }, { k: 'deverrouiller', label: 'Déverrouiller le compte', type: 'checkbox' }, { k: 'mfa_reset', label: 'Réinitialiser la double authentification (téléphone perdu)', type: 'checkbox' }] : []),
       { k: 'password', label: id ? 'Nouveau mot de passe (facultatif)' : 'Mot de passe temporaire (10 car. min.)', type: 'password', req: !id }],
-    onSubmit: async (d) => { if (id) { if (!d.password) delete d.password; if (!d.deverrouiller) delete d.deverrouiller; await api('users/' + id, 'PUT', d); } else await api('users', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
+    onSubmit: async (d) => { if (id) { if (!d.password) delete d.password; if (!d.deverrouiller) delete d.deverrouiller; if (!d.mfa_reset) delete d.mfa_reset; await api('users/' + id, 'PUT', d); } else await api('users', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 
 /* ---------- Bacs à sable & scénarios (pédagogie) ---------- */
@@ -1179,13 +1210,36 @@ function scForm(id) {
 
 async function vJournal() {
   const rows = await api('journal');
-  view(`<div class="pagehead"><h1>Journal d’activité</h1></div><p class="small">300 dernières actions.</p>${table([{ label: 'Date', h: (r) => fmtDT(r.created_at) }, { label: 'Utilisateur', k: 'utilisateur' }, { label: 'Action', k: 'action' }, { label: 'Objet', h: (r) => `${esc(r.entite)}${r.entite_id ? ' #' + r.entite_id : ''}` }, { label: 'Détail', k: 'detail' }], rows)}`);
+  view(`<div class="pagehead"><h1>Journal d’activité</h1>${can('users') ? '<button class="btn sec" data-act="jr-verif">Vérifier l’intégrité</button>' : ''}</div><p class="small">300 dernières actions. Le journal est inaltérable : chaque ligne est chaînée à la précédente par une empreinte et la base refuse toute modification ou suppression.</p><p id="jr-res" class="small" role="status"></p>${table([{ label: 'Date', h: (r) => fmtDT(r.created_at) }, { label: 'Utilisateur', k: 'utilisateur' }, { label: 'Action', k: 'action' }, { label: 'Objet', h: (r) => `${esc(r.entite)}${r.entite_id ? ' #' + r.entite_id : ''}` }, { label: 'Détail', k: 'detail' }], rows)}`);
 }
 
 /* ---------- Actions (délégation d'événements) ---------- */
 const askDel = (what) => confirm(`Supprimer définitivement ${what} ?`);
 const A = {
   close: () => closeModal(),
+  'mfa-setup': () => mfaSetup(),
+  'mfa-done': async () => { closeModal(); toast('Double authentification activée'); await boot(); },
+  mfa: async () => {
+    const st = await api('auth/mfa');
+    if (!st.actif) return mfaSetup();
+    formModal({ title: 'Double authentification', submit: 'Générer de nouveaux codes de secours',
+      note: `Activée : ${st.codes_restants} code(s) de secours restant(s). Pour modifier ce réglage, confirmez avec votre mot de passe et un code de vérification (ou de secours).`,
+      fields: [{ k: 'password', label: 'Votre mot de passe', type: 'password', req: true, ac: 'current-password' }, { k: 'code', label: 'Code de vérification ou de secours', req: true, ac: 'one-time-code' }],
+      extra: st.obligatoire ? '' : '<div class="actions" style="justify-content:flex-start"><button type="button" class="btn sec danger" data-act="mfa-off">Désactiver la double authentification</button></div>',
+      onSubmit: async (d) => { const r = await api('auth/mfa/codes', 'POST', d); mfaCodes(r.codes, false); } });
+  },
+  'mfa-off': async () => {
+    const f = $('#f'); const d = { password: f.elements.password.value, code: f.elements.code.value };
+    if (!d.password || !d.code) return formErr('#ferr', 'Renseignez votre mot de passe et un code de vérification');
+    if (!confirm('Désactiver la double authentification ? Votre compte sera moins protégé.')) return;
+    try { await api('auth/mfa/disable', 'POST', d); closeModal(); toast('Double authentification désactivée'); } catch (err) { formErr('#ferr', err.message); }
+  },
+  'jr-verif': async () => {
+    const out = $('#jr-res'); out.textContent = 'Vérification en cours…';
+    const v = await api('journal/verification');
+    out.className = 'small ' + (v.ok ? '' : 'err');
+    out.textContent = v.ok ? `✔ Chaîne intègre : ${v.total} lignes vérifiées. Empreinte de tête ${v.tete} — notez-la pour pouvoir détecter plus tard une suppression en fin de journal.` : `⚠ Rupture détectée à la ligne n° ${v.premiere_rupture.id} (${fmtDT(v.premiere_rupture.created_at)}) : le journal a été altéré à partir de ce point.`;
+  },
   logout: async () => { await api('auth/logout', 'POST'); S.user = null; location.hash = ''; await boot(); },
   pw: () => formModal({ title: 'Changer mon mot de passe', fields: [{ k: 'current', label: 'Mot de passe actuel', type: 'password', req: true }, { k: 'next', label: 'Nouveau mot de passe (10 caractères min.)', type: 'password', req: true }, { k: 'again', label: 'Confirmer', type: 'password', req: true }],
     onSubmit: async (d) => { if (d.next !== d.again) throw new Error('Les deux mots de passe diffèrent'); await api('auth/password', 'POST', d); closeModal(); toast('Mot de passe modifié'); } }),
@@ -1655,6 +1709,7 @@ async function boot() {
   if (S.user && !can('sandbox')) { S.sb = null; store.set('marcel_sb', null); }
   if (!S.user) { const st = await api('setup').catch(() => ({ needed: false })); return st.needed ? setupScreen() : loginScreen(); }
   if (S.user.must_change_password) return pwScreen();
+  if (S.user.mfa_requis) return mfaRequiredScreen();
   await loadRefs(); await shell(); onHash();
 }
 boot();

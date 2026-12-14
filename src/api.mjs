@@ -1,6 +1,7 @@
 // GMAO Promeo — API (portable : Request -> Response). Aucune dépendance à un hébergeur.
 import { query as q } from "./db.mjs";
 import bcrypt from "bcryptjs";
+import { journalAjouter, journalVerifier, nouveauSecret, chiffrer, dechiffrer, verifierTotp, verifierSecondFacteur, genererCodesSecours, uriTotp } from "./securite.mjs";
 import { SignJWT, jwtVerify } from "jose";
 import { putFile, getFile, removeFiles, purgeOrphans } from "./files.mjs";
 import { sendMail, mailConf, mailOk } from "./mail.mjs";
@@ -180,7 +181,7 @@ const strongPw = (p) => { if (typeof p !== "string" || p.length < 10) fail(400, 
 const checkDomain = (ctx, dom) => { if (dom && ctx.me.perimetre !== "tous" && dom !== ctx.me.perimetre) fail(403, "Hors de votre périmètre"); };
 
 async function log(ctx, action, entite, entiteId, detail) {
-  await q("INSERT INTO journal (user_id, action, entite, entite_id, detail, sandbox_id) VALUES ($1,$2,$3,$4,$5,$6)", [ctx.me?.id ?? null, action, entite, entiteId, ((detail ?? "") + (ctx.valideur ? ` [validé par ${ctx.valideur}]` : "")) || null, ctx.sb ?? null]);
+  await journalAjouter({ userId: ctx.me?.id ?? null, acteur: ctx.me?.email ?? null, action, entite, entiteId, detail: ((detail ?? "") + (ctx.valideur ? ` [validé par ${ctx.valideur}]` : "")) || null, sandboxId: ctx.sb ?? null });
 }
 
 function coerce(def, body, partial, only) {
@@ -217,7 +218,7 @@ async function issueSession(userId, role) {
   const token = await new SignJWT({ role }).setProtectedHeader({ alg: "HS256" }).setSubject(String(userId)).setIssuedAt().setExpirationTime("8h").sign(secret());
   return sessionCookie(token, 8 * 3600);
 }
-const USER_COLS = "id,email,nom,prenom,role,actif,must_change_password,perimetre,sandbox_id,expire_le";
+const USER_COLS = "id,email,nom,prenom,role,actif,must_change_password,perimetre,sandbox_id,expire_le,mfa_actif";
 
 async function authenticate(req) {
   const token = readCookie(req, COOKIE);
@@ -705,7 +706,19 @@ async function handle(req, segs, url, inject) {
       if (u) await q("UPDATE users SET echecs = echecs + 1, verrou_jusqua = CASE WHEN echecs + 1 >= 5 THEN now() + interval '15 minutes' ELSE verrou_jusqua END WHERE id=$1", [u.id]);
       fail(401, "Identifiants incorrects");
     }
+    let sf = null;
+    if (u.mfa_actif) {
+      const code = String(body.code || "").trim();
+      if (!code) return json({ mfa: true }); // mot de passe correct : le second facteur est demandé
+      sf = await verifierSecondFacteur(u, code);
+      if (!sf) {
+        await q("UPDATE users SET echecs = echecs + 1, verrou_jusqua = CASE WHEN echecs + 1 >= 5 THEN now() + interval '15 minutes' ELSE verrou_jusqua END WHERE id=$1", [u.id]);
+        await log({ me: u, sb: null }, "mfa_echec", "users", u.id, "code de vérification refusé");
+        fail(401, "Code de vérification incorrect");
+      }
+    }
     await q("UPDATE users SET last_login=now(), echecs=0, verrou_jusqua=NULL WHERE id=$1", [u.id]);
+    await log({ me: u, sb: null }, "connexion", "users", u.id, sf ? (sf.type === "secours" ? `code de secours utilisé (${sf.restants} restant(s))` : "double authentification") : null);
     return json({ ok: true }, 200, { "set-cookie": await issueSession(u.id, u.role) });
   }
   if (a === "auth" && b === "logout") return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
@@ -731,12 +744,57 @@ async function handle(req, segs, url, inject) {
     return json({ ok: true });
   }
 
+  // ---------- Double authentification (TOTP)
+  const mfaRoles = (process.env.MFA_ROLES || "").split(",").map((x) => x.trim()).filter(Boolean);
+  me.mfa_requis = !me.mfa_actif && mfaRoles.includes(me.role);
+  if (a === "auth" && b === "mfa") {
+    const row = (await q("SELECT id, email, password_hash, mfa_actif, mfa_secret, mfa_codes, mfa_pas FROM users WHERE id=$1", [me.id]))[0];
+    const mdp = async (body) => { if (!(await bcrypt.compare(String(body.password || ""), row.password_hash))) fail(400, "Mot de passe incorrect"); };
+    if (!c && method === "GET") { let n = 0; try { n = JSON.parse(row.mfa_codes || "[]").length; } catch { /* ignore */ } return json({ actif: !!row.mfa_actif, requis: me.mfa_requis, obligatoire: mfaRoles.includes(me.role), codes_restants: n }); }
+    if (method !== "POST") fail(405, "Méthode non supportée");
+    const body = await req.json();
+    const ctxM = { me, sb: null };
+    if (c === "setup") {
+      await mdp(body); if (row.mfa_actif) fail(409, "La double authentification est déjà activée");
+      const secret = nouveauSecret();
+      await q("UPDATE users SET mfa_secret=$1 WHERE id=$2", [chiffrer(secret), me.id]);
+      return json({ secret, otpauth: uriTotp(row.email, secret) });
+    }
+    if (c === "enable") {
+      if (row.mfa_actif) fail(409, "La double authentification est déjà activée");
+      if (!row.mfa_secret) fail(409, "Générez d'abord la clé (étape précédente)");
+      const pas = verifierTotp(dechiffrer(row.mfa_secret), String(body.code || "").trim(), null);
+      if (pas === null) fail(400, "Code incorrect : vérifiez l'heure de votre téléphone et réessayez");
+      const g = genererCodesSecours();
+      await q("UPDATE users SET mfa_actif=true, mfa_codes=$1, mfa_pas=$2 WHERE id=$3", [g.json, pas, me.id]);
+      await log(ctxM, "mfa_active", "users", me.id);
+      return json({ ok: true, codes: g.codes });
+    }
+    if (c === "disable" || c === "codes") {
+      if (!row.mfa_actif) fail(409, "La double authentification n'est pas activée");
+      await mdp(body);
+      if (!(await verifierSecondFacteur(row, String(body.code || "")))) fail(400, "Code de vérification incorrect");
+      if (c === "disable") {
+        if (mfaRoles.includes(me.role)) fail(403, "La double authentification est obligatoire pour votre profil");
+        await q("UPDATE users SET mfa_actif=false, mfa_secret=NULL, mfa_codes=NULL, mfa_pas=NULL WHERE id=$1", [me.id]);
+        await log(ctxM, "mfa_desactive", "users", me.id);
+        return json({ ok: true });
+      }
+      const g = genererCodesSecours();
+      await q("UPDATE users SET mfa_codes=$1 WHERE id=$2", [g.json, me.id]);
+      await log(ctxM, "mfa_codes", "users", me.id, "nouveaux codes de secours");
+      return json({ ok: true, codes: g.codes });
+    }
+    fail(404, "Introuvable");
+  }
+
   const ctx = inject ? inject.ctx : await sandboxCtx(req, me);
 
   if (a === "auth" && b === "me") {
     return json({ user: me, caps: ctx.caps, manage: manageRoles(ctx), sandbox: ctx.sandbox ? { id: ctx.sandbox.id, nom: ctx.sandbox.nom, description: ctx.sandbox.description, consignes: ctx.sandbox.consignes } : null });
   }
   if (me.must_change_password) fail(403, "Changement de mot de passe requis");
+  if (me.mfa_requis) fail(403, "Activation de la double authentification requise");
   if (method !== "GET") coutCache.clear(); // toute modification invalide le cache des coûts
 
   // ---------- Apprenti en production : toute modification devient une proposition à valider
@@ -1119,6 +1177,7 @@ async function handle(req, segs, url, inject) {
       const f = await parse(body, false, target.role);
       if (body.password) { f.password_hash = await bcrypt.hash(strongPw(body.password), 10); f.must_change_password = true; }
       if (body.deverrouiller) { f.echecs = 0; f.verrou_jusqua = null; }
+      if (body.mfa_reset) { f.mfa_actif = false; f.mfa_secret = null; f.mfa_codes = null; f.mfa_pas = null; }
       const keys = Object.keys(f);
       if (!keys.length) fail(400, "Rien à modifier");
       await q(`UPDATE users SET ${keys.map((k, i) => `${k}=$${i + 1}`).join(",")} WHERE id=$${keys.length + 1}`, [...keys.map((k) => f[k]), id]);
@@ -1133,9 +1192,15 @@ async function handle(req, segs, url, inject) {
     }
   }
 
+  if (a === "journal" && b === "verification") {
+    need(ctx, "users");
+    const v = await journalVerifier();
+    await log(ctx, "verification", "journal", null, v.ok ? `chaîne intègre (${v.total} lignes)` : `RUPTURE à la ligne ${v.premiere_rupture.id}`);
+    return json(v);
+  }
   if (a === "journal") {
     need(ctx, "journal");
-    return json(await q(`SELECT j.*, ${NAME("u")} AS utilisateur FROM journal j LEFT JOIN users u ON u.id=j.user_id WHERE j.sandbox_id IS NULL ORDER BY j.id DESC LIMIT 300`));
+    return json(await q(`SELECT j.id, j.user_id, j.action, j.entite, j.entite_id, j.detail, j.created_at, COALESCE(${NAME("u")}, j.acteur) AS utilisateur FROM journal j LEFT JOIN users u ON u.id=j.user_id WHERE j.sandbox_id IS NULL ORDER BY j.id DESC LIMIT 300`));
   }
 
   // ---------- Scénarios

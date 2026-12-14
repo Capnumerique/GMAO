@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync, mkdtempSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { totp } from "../src/securite.mjs";
 mkdirSync("dist-test", { recursive: true });
 execSync("node scripts/build.mjs", { stdio: "inherit", env: { ...process.env, DB_SHIM: fileURLToPath(new URL("./shim.mjs", import.meta.url)), EXTERNAL: "@electric-sql/pglite", OUT: "dist-test/index.mjs" } });
 process.env.BREVO_API_KEY = "test-key"; process.env.MAIL_FROM = "marcel@test.fr"; process.env.CRON_TOKEN = "c".repeat(40);
@@ -765,6 +766,71 @@ const v18_n = mails.length;
 r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } }));
 const v18_m = mails.slice(v18_n).map((x) => x.body.textContent || "").join(" ");
 ck("récapitulatif : 4 paliers réglementaires", /EN RETARD/.test(v18_m) && /moins de 7 jours/.test(v18_m) && /moins de 15 jours/.test(v18_m) && /moins de 30 jours/.test(v18_m) && /J-5\)/.test(v18_m) && /3 j de retard/.test(v18_m), v18_m.slice(0, 400));
+
+// --- v19 : double authentification (TOTP) et journal inaltérable
+const v19_pas = () => Math.floor(Date.now() / 30000);
+const v19_u = await mk(adm, "v19@t.fr", "pilote");
+r = await call("GET", "/api/auth/mfa", null, v19_u.c); ck("MFA : inactive par défaut", r.s === 200 && r.j.actif === false && r.j.requis === false, r.j);
+r = await call("POST", "/api/auth/mfa/setup", { password: "faux" }, v19_u.c); ck("MFA : mot de passe exigé pour générer la clé", r.s === 400, r.j);
+r = await call("POST", "/api/auth/mfa/setup", { password: "new-password-12" }, v19_u.c); const v19_sec = r.j.secret;
+ck("MFA : clé et URI otpauth", r.s === 200 && /^[A-Z2-7]{32}$/.test(v19_sec) && r.j.otpauth.startsWith("otpauth://totp/") && r.j.otpauth.includes(v19_sec), r.j);
+const v19_secBd = (await v17_tdb.query("SELECT mfa_secret FROM users WHERE email='v19@t.fr'")).rows[0].mfa_secret;
+ck("MFA : secret chiffré en base", v19_secBd && !v19_secBd.includes(v19_sec));
+r = await call("POST", "/api/auth/mfa/enable", { code: "000000" }, v19_u.c); ck("MFA : code d'activation faux refusé", r.s === 400, r.j);
+r = await call("POST", "/api/auth/mfa/enable", { code: totp(v19_sec, v19_pas()) }, v19_u.c); const v19_codes = r.j.codes;
+ck("MFA : activation et 10 codes de secours", r.s === 200 && v19_codes.length === 10 && /^[0-9a-f]{5}-[0-9a-f]{5}$/.test(v19_codes[0]), r.j);
+r = await call("POST", "/api/auth/login", { email: "v19@t.fr", password: "new-password-12" }); ck("MFA : login sans code → second facteur demandé, pas de session", r.s === 200 && r.j.mfa === true && !r.ck, r.j);
+r = await call("POST", "/api/auth/login", { email: "v19@t.fr", password: "faux" }); ck("MFA : mauvais mot de passe toujours refusé", r.s === 401);
+r = await call("POST", "/api/auth/login", { email: "v19@t.fr", password: "new-password-12", code: "123456" }); ck("MFA : mauvais code refusé", r.s === 401, r.j);
+const v19_code2 = totp(v19_sec, v19_pas() + 1);
+r = await call("POST", "/api/auth/login", { email: "v19@t.fr", password: "new-password-12", code: v19_code2 }); ck("MFA : login avec code TOTP", r.s === 200 && r.ck, r.j);
+r = await call("POST", "/api/auth/login", { email: "v19@t.fr", password: "new-password-12", code: v19_code2 }); ck("MFA : un code déjà utilisé est refusé (rejeu)", r.s === 401, r.j);
+r = await call("POST", "/api/auth/login", { email: "v19@t.fr", password: "new-password-12", code: v19_codes[0] }); ck("MFA : login avec code de secours", r.s === 200 && r.ck, r.j);
+r = await call("POST", "/api/auth/login", { email: "v19@t.fr", password: "new-password-12", code: v19_codes[0] }); ck("MFA : code de secours à usage unique", r.s === 401);
+r = await call("GET", "/api/auth/mfa", null, v19_u.c); ck("MFA : 9 codes de secours restants", r.j.actif === true && r.j.codes_restants === 9, r.j);
+r = await call("POST", "/api/auth/mfa/disable", { password: "new-password-12", code: "111111" }, v19_u.c); ck("MFA : désactivation refusée sans bon code", r.s === 400, r.j);
+r = await call("POST", "/api/auth/mfa/codes", { password: "new-password-12", code: v19_codes[1] }, v19_u.c); ck("MFA : nouveaux codes de secours", r.s === 200 && r.j.codes.length === 10 && !r.j.codes.includes(v19_codes[2]), r.j);
+const v19_codes2 = r.j.codes;
+r = await call("POST", "/api/auth/mfa/disable", { password: "new-password-12", code: v19_codes[2] }, v19_u.c); ck("MFA : anciens codes invalidés", r.s === 400, r.j);
+// réinitialisation par l'administrateur
+r = await call("PUT", "/api/users/" + v19_u.id, { mfa_reset: true }, adm); ck("MFA : réinitialisation par l'admin", r.s === 200, r.j);
+r = await call("POST", "/api/auth/login", { email: "v19@t.fr", password: "new-password-12" }); ck("MFA : login sans code après réinitialisation", r.s === 200 && r.ck && !r.j.mfa, r.j);
+// activation obligatoire par rôle (MFA_ROLES)
+const v19_lec = await mk(adm, "v19lec@t.fr", "lecteur");
+process.env.MFA_ROLES = "lecteur";
+r = await call("GET", "/api/equipements", null, v19_lec.c); ck("MFA obligatoire : accès bloqué tant que non activée", r.s === 403 && /double authentification/.test(r.j.error || r.j.message || JSON.stringify(r.j)), r.j);
+r = await call("GET", "/api/auth/me", null, v19_lec.c); ck("MFA obligatoire : /auth/me signale l'obligation", r.s === 200 && r.j.user.mfa_requis === true, r.j);
+r = await call("POST", "/api/auth/mfa/setup", { password: "new-password-12" }, v19_lec.c); const v19_sec2 = r.j.secret;
+r = await call("POST", "/api/auth/mfa/enable", { code: totp(v19_sec2, v19_pas()) }, v19_lec.c); ck("MFA obligatoire : activation", r.s === 200, r.j);
+r = await call("GET", "/api/equipements", null, v19_lec.c); ck("MFA obligatoire : accès rétabli une fois activée", r.s === 200, r.j);
+r = await call("POST", "/api/auth/mfa/disable", { password: "new-password-12", code: r.s ? (await call("POST", "/api/auth/mfa/codes", { password: "new-password-12", code: "x" }, v19_lec.c), "x") : "x" }, v19_lec.c); ck("MFA obligatoire : désactivation refusée", r.s === 400 || r.s === 403, r.j);
+delete process.env.MFA_ROLES;
+
+// Journal : chaîne de hachage, verrou en base, vérification
+r = await call("GET", "/api/journal/verification", null, adm); const v19_v = r.j;
+ck("journal : chaîne intègre", r.s === 200 && v19_v.ok === true && v19_v.total > 50 && v19_v.premiere_rupture === null && /^[0-9a-f]{16}$/.test(v19_v.tete), v19_v);
+r = await call("GET", "/api/journal/verification", null, v17_pilA.c); ck("journal : vérification réservée à l'administrateur", r.s === 403, r.j);
+const v19_ligne = (await v17_tdb.query("SELECT id, detail FROM journal WHERE sandbox_id IS NULL ORDER BY id OFFSET 5 LIMIT 1")).rows[0];
+let v19_err = null; try { await v17_tdb.query("UPDATE journal SET detail='falsifié' WHERE id=$1", [v19_ligne.id]); } catch (e) { v19_err = e.message; }
+ck("journal : modification refusée par la base", v19_err && /inaltérable/.test(v19_err), v19_err);
+v19_err = null; try { await v17_tdb.query("DELETE FROM journal WHERE id=$1", [v19_ligne.id]); } catch (e) { v19_err = e.message; }
+ck("journal : suppression refusée par la base", v19_err && /inaltérable/.test(v19_err), v19_err);
+// falsification contournant le verrou (accès administrateur de la base) : détectée par la chaîne
+await v17_tdb.query("ALTER TABLE journal DISABLE TRIGGER journal_inalterable");
+await v17_tdb.query("UPDATE journal SET detail='falsifié' WHERE id=$1", [v19_ligne.id]);
+r = await call("GET", "/api/journal/verification", null, adm);
+ck("journal : falsification détectée à la bonne ligne", r.j.ok === false && r.j.premiere_rupture.id === v19_ligne.id, r.j);
+await v17_tdb.query("UPDATE journal SET detail=$2 WHERE id=$1", [v19_ligne.id, v19_ligne.detail]);
+await v17_tdb.query("ALTER TABLE journal ENABLE TRIGGER journal_inalterable");
+r = await call("GET", "/api/journal/verification", null, adm); ck("journal : chaîne de nouveau intègre après restauration", r.j.ok === true, r.j);
+// suppression d'un compte : le journal survit, l'identité reste lisible
+const v19_del = await mk(adm, "v19del@t.fr", "technicien");
+r = await call("DELETE", "/api/users/" + v19_del.id, null, adm); ck("compte supprimé", r.s === 200 || r.s === 204, r.j);
+const v19_orph = (await v17_tdb.query("SELECT count(*)::int AS n FROM journal WHERE acteur='v19del@t.fr' AND user_id IS NULL")).rows[0].n;
+ck("journal : lignes conservées avec l'identité figée", v19_orph >= 1, v19_orph);
+r = await call("GET", "/api/journal/verification", null, adm); ck("journal : chaîne intègre après suppression du compte", r.j.ok === true, r.j);
+r = await call("GET", "/api/journal", null, adm); ck("journal : liste sans l'empreinte, avec l'acteur", r.s === 200 && !("hash" in r.j[0]) && r.j.some((x) => x.utilisateur === "v19del@t.fr"), r.j[0]);
+r = await call("GET", "/api/journal", null, adm); ck("journal : connexions tracées", r.j.some((x) => x.action === "connexion") && r.j.some((x) => x.action === "mfa_active"), r.j.slice(0, 3));
 
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);
