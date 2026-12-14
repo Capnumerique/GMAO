@@ -539,7 +539,7 @@ async function construireDigest(u, appUrl) {
   const blocs = []; let n = 0;
   const add = (titre, lignes, couleur = "#015B7D") => { if (lignes.length) { n += lignes.length; blocs.push({ titre, lignes, couleur }); } };
   const mes = await q(`SELECT i.id, i.titre, i.statut, i.date_prevue, e.code, e.nom AS enom, (i.date_prevue IS NOT NULL AND i.date_prevue < current_date) AS retard FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id
-    WHERE i.sandbox_id IS NULL AND i.assigne_id=$1 AND i.statut IN ('demandee','planifiee','en_cours') ORDER BY i.date_prevue NULLS LAST, i.id LIMIT 20`, [u.id]);
+    WHERE i.sandbox_id IS NULL AND i.assigne_id=$1 AND i.statut IN ('demandee','planifiee','en_cours','attente_pieces') ORDER BY i.date_prevue NULLS LAST, i.id LIMIT 20`, [u.id]);
   add("Interventions qui vous sont assignées", mes.map((i) => `${i.retard ? "⚠ En retard · " : ""}${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""}${i.date_prevue ? " (prévue le " + fmtD(i.date_prevue) + ")" : ""}`), "#E3051A");
   const pl = await q(`SELECT p.titre, p.prochaine_date, e.code, e.nom AS enom, (p.prochaine_date IS NULL OR p.prochaine_date > current_date + 7) AS par_compteur FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.assigne_id=$1 AND (p.prochaine_date <= current_date + 7 OR (p.compteur_id IS NOT NULL AND p.prochain_compteur IS NOT NULL AND p.prochain_compteur <= ${CPT_VAL})) ORDER BY p.prochaine_date NULLS FIRST LIMIT 20`, [u.id]);
   add("Maintenance préventive à réaliser (7 jours)", pl.map((p) => `${p.titre} — ${p.code} ${p.enom} (${p.par_compteur ? "seuil du compteur atteint" : "échéance " + fmtD(p.prochaine_date)})`));
@@ -552,12 +552,14 @@ async function construireDigest(u, appUrl) {
     add("Relance : interventions en retard", ret.map((i) => `${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""} · prévue le ${fmtD(i.date_prevue)} (${i.jours} j de retard${i.assigne ? ", assignée à " + i.assigne : ", non assignée"})`), "#E3051A");
     const pdep = await q(`SELECT p.titre, p.prochaine_date, e.code, e.nom AS enom, (current_date - p.prochaine_date)::int AS jours FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND NOT p.reglementaire AND p.prochaine_date < current_date - 7 ${perim} ORDER BY p.prochaine_date LIMIT 20`);
     add("Relance : plans préventifs dépassés de plus de 7 jours", pdep.map((p) => `${p.titre} — ${p.code} ${p.enom} (échéance ${fmtD(p.prochaine_date)}, ${p.jours} j)`), "#F2A900");
+    const att = await q(`SELECT i.titre, e.code, e.nom AS enom, (current_date - i.attente_depuis::date)::int AS jours FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND i.statut='attente_pieces' AND i.attente_depuis < now() - interval '7 days' ${perim} ORDER BY i.attente_depuis LIMIT 20`);
+    add("Interventions en attente de pièces depuis plus de 7 jours", att.map((i) => `${i.titre}${i.code ? " — " + i.code + " " + i.enom : ""} (${i.jours} j) : relancer la commande ou le fournisseur`), "#F2A900");
     const stk = await q(`SELECT s.designation, s.reference, s.quantite, s.unite, s.seuil_alerte FROM stocks s WHERE s.sandbox_id IS NULL AND s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte ${permS} ORDER BY s.designation LIMIT 20`);
     const reg = await q(`SELECT p.titre, p.prochaine_date, (p.prochaine_date - current_date)::int AS jours, p.organisme, e.code, e.nom AS enom FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.reglementaire AND p.prochaine_date <= current_date + 30 ${perim} ORDER BY p.prochaine_date LIMIT 20`);
     // Paliers d'urgence : en retard, 7 jours, 15 jours, 30 jours. Chaque palier est un bloc distinct pour que le plus urgent saute aux yeux.
     const ligReg = (x) => `${x.titre}${x.organisme ? " (" + x.organisme + ")" : ""} — ${x.code} ${x.enom} (échéance ${fmtD(x.prochaine_date)}${x.jours < 0 ? ", " + -x.jours + " j de retard" : ", J-" + x.jours})`;
     // Un plan réglementaire échu génère aussitôt son intervention : le retard se lit donc aussi sur les interventions encore ouvertes.
-    const regI = await q(`SELECT i.titre, i.date_prevue, (current_date - i.date_prevue)::int AS jours, p.organisme, e.code, e.nom AS enom FROM interventions i JOIN plans_preventifs p ON p.id=i.plan_id JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND p.reglementaire AND i.statut IN ('demandee','planifiee','en_cours') AND i.date_prevue < current_date ${perim} ORDER BY i.date_prevue LIMIT 20`);
+    const regI = await q(`SELECT i.titre, i.date_prevue, (current_date - i.date_prevue)::int AS jours, p.organisme, e.code, e.nom AS enom FROM interventions i JOIN plans_preventifs p ON p.id=i.plan_id JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND p.reglementaire AND i.statut IN ('demandee','planifiee','en_cours','attente_pieces') AND i.date_prevue < current_date ${perim} ORDER BY i.date_prevue LIMIT 20`);
     add("⚠ Contrôles réglementaires EN RETARD", [...regI.map((x) => `${x.titre}${x.organisme ? " (" + x.organisme + ")" : ""} — ${x.code} ${x.enom} (prévu le ${fmtD(x.date_prevue)}, ${x.jours} j de retard, intervention non clôturée)`), ...reg.filter((x) => x.jours < 0).map(ligReg)], "#E3051A");
     add("Contrôles réglementaires à moins de 7 jours", reg.filter((x) => x.jours >= 0 && x.jours <= 7).map(ligReg), "#E3051A");
     add("Contrôles réglementaires à moins de 15 jours", reg.filter((x) => x.jours > 7 && x.jours <= 15).map(ligReg), "#F2A900");
@@ -569,7 +571,7 @@ async function construireDigest(u, appUrl) {
     const cte = await q(`SELECT ct.titre, ct.date_fin, f.nom AS fournisseur, (ct.date_fin - current_date)::int AS jours FROM contrats ct LEFT JOIN fournisseurs f ON f.id=ct.fournisseur_id WHERE ct.actif AND ct.date_fin IS NOT NULL AND ct.date_fin <= current_date + 60 ${ctp} ORDER BY ct.date_fin LIMIT 20`);
     add("Contrats de maintenance à échéance (60 jours)", cte.map((x) => `${x.jours < 0 ? "⚠ Expiré · " : ""}${x.titre}${x.fournisseur ? " (" + x.fournisseur + ")" : ""} — fin le ${fmtD(x.date_fin)}${x.jours >= 0 ? " (J-" + x.jours + ")" : ""}`), "#F2A900");
     const slaR = await q(`SELECT i.titre, e.code, e.nom AS enom, ct.titre AS contrat, ct.sla_delai_h::float8 AS sla, floor(extract(epoch FROM (now() - i.date_demande))/3600)::int AS heures FROM interventions i JOIN equipements e ON e.id=i.equipement_id JOIN contrats ct ON ct.id=e.contrat_id
-      WHERE i.sandbox_id IS NULL AND ct.actif AND ct.sla_delai_h IS NOT NULL AND i.type='curatif' AND i.statut IN ('demandee','planifiee','en_cours') AND now() > i.date_demande + (ct.sla_delai_h::float8 * interval '1 hour') ${perim} ORDER BY i.date_demande LIMIT 20`);
+      WHERE i.sandbox_id IS NULL AND ct.actif AND ct.sla_delai_h IS NOT NULL AND i.type='curatif' AND i.statut IN ('demandee','planifiee','en_cours','attente_pieces') AND now() > i.date_demande + (ct.sla_delai_h::float8 * interval '1 hour') ${perim} ORDER BY i.date_demande LIMIT 20`);
     add("Délai de contrat de maintenance dépassé (SLA)", slaR.map((x) => `${x.titre} — ${x.code} ${x.enom} : ouverte depuis ${x.heures} h pour un délai de ${x.sla} h (${x.contrat})`), "#E3051A");
     if (["admin", "responsable", "pilote"].includes(u.role)) {
       const daC = Number((await q(`SELECT count(*)::int AS n FROM demandes_achat da WHERE da.statut='a_valider' ${u.perimetre === "tous" ? "" : `AND da.domaine='${u.perimetre === "batiment" ? "batiment" : "pedagogique"}'`}`))[0].n);
@@ -859,7 +861,7 @@ async function handle(req, segs, url, inject) {
     const sites = await q("SELECT id, nom, notes, lat::float8 AS lat, lon::float8 AS lon FROM lieux WHERE parent_id IS NULL ORDER BY nom");
     const lieux = await q("SELECT id, nom, parent_id FROM lieux ORDER BY nom");
     const eq = await q(`SELECT l.id AS lieu_id, COALESCE(l.parent_id,l.id) AS site_id, c.id AS cat_id, c.nom AS cat, e.domaine, e.statut, count(*)::int AS n FROM equipements e JOIN lieux l ON l.id=e.lieu_id LEFT JOIN categories c ON c.id=e.categorie_id ${wE} GROUP BY 1,2,3,4,5,6`);
-    const iv = await q(`SELECT COALESCE(l.parent_id,l.id) AS site_id, count(*)::int AS ouvertes, count(*) FILTER (WHERE i.priorite='urgente' OR i.date_prevue < current_date)::int AS critiques FROM interventions i JOIN equipements e ON e.id=i.equipement_id JOIN lieux l ON l.id=e.lieu_id ${wI ? wI + " AND" : "WHERE"} i.statut IN ('demandee','planifiee','en_cours') GROUP BY 1`);
+    const iv = await q(`SELECT COALESCE(l.parent_id,l.id) AS site_id, count(*)::int AS ouvertes, count(*) FILTER (WHERE i.priorite='urgente' OR i.date_prevue < current_date)::int AS critiques FROM interventions i JOIN equipements e ON e.id=i.equipement_id JOIN lieux l ON l.id=e.lieu_id ${wI ? wI + " AND" : "WHERE"} i.statut IN ('demandee','planifiee','en_cours','attente_pieces') GROUP BY 1`);
     const zs = await q("SELECT z.id, z.nom, z.description, z.par_defaut, z.lieu_id, COALESCE(pl.id, l.id) AS site_id, l.nom AS lieu FROM zones_stockage z LEFT JOIN lieux l ON l.id=z.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id ORDER BY z.par_defaut DESC, z.nom");
     const zn = await q(`SELECT n.zone_id, count(*) FILTER (WHERE n.quantite>0)::int AS articles, count(*) FILTER (WHERE n.quantite>0 AND s.seuil_alerte IS NOT NULL AND s.quantite<=s.seuil_alerte)::int AS alertes FROM stock_niveaux n JOIN stocks s ON s.id=n.stock_id ${wS} GROUP BY n.zone_id`);
     const znm = new Map(zn.map((x) => [x.zone_id, x]));
@@ -899,25 +901,26 @@ async function handle(req, segs, url, inject) {
       (SELECT count(*)::int FROM equipements e ${andE("e.domaine='batiment'")}) AS batiment,
       (SELECT count(*)::int FROM equipements e ${andE("e.statut='en_panne'")}) AS en_panne,
       (SELECT count(*)::int FROM equipements e ${andE("e.statut='hors_service'")}) AS hors_service,
-      (SELECT count(*)::int ${fromI} ${andI("i.statut IN ('demandee','planifiee','en_cours')")}) AS ouvertes,
+      (SELECT count(*)::int ${fromI} ${andI("i.statut IN ('demandee','planifiee','en_cours','attente_pieces')")}) AS ouvertes,
       (SELECT count(*)::int ${fromI} ${andI("i.statut='demandee'")}) AS a_traiter,
+      (SELECT count(*)::int ${fromI} ${andI("i.statut='attente_pieces'")}) AS attente_pieces,
       (SELECT count(*)::int ${fromI} ${andI("i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date")}) AS en_retard,
       (SELECT count(*)::int ${fromI} ${andI("i.statut='terminee' AND i.date_cloture > now() - interval '30 days'")}) AS terminees_30j,
       (SELECT round(avg(i.duree_heures)::numeric,1) ${fromI} ${andI("i.statut='terminee' AND i.duree_heures IS NOT NULL AND i.date_cloture > now() - interval '90 days'")}) AS duree_moyenne,
       (SELECT count(*)::int FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")}) AS stocks_alerte,
       (SELECT count(*)::int ${RES.plans.from} ${andP(`p.actif AND ${DU}`)}) AS preventif_du,
-      ((SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date < current_date")}) + (SELECT count(*)::int FROM interventions i JOIN plans_preventifs rp ON rp.id=i.plan_id LEFT JOIN equipements e ON e.id=i.equipement_id ${andI("rp.reglementaire AND i.statut IN ('demandee','planifiee','en_cours') AND i.date_prevue < current_date")})) AS reg_retard,
+      ((SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date < current_date")}) + (SELECT count(*)::int FROM interventions i JOIN plans_preventifs rp ON rp.id=i.plan_id LEFT JOIN equipements e ON e.id=i.equipement_id ${andI("rp.reglementaire AND i.statut IN ('demandee','planifiee','en_cours','attente_pieces') AND i.date_prevue < current_date")})) AS reg_retard,
       (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date BETWEEN current_date AND current_date + 7")}) AS reg_j7,
       (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date BETWEEN current_date + 8 AND current_date + 15")}) AS reg_j15,
       (SELECT count(*)::int ${RES.plans.from} ${andP("p.actif AND p.reglementaire AND p.prochaine_date BETWEEN current_date + 16 AND current_date + 30")}) AS reg_j30,
       (SELECT count(*)::int FROM equipements e ${andE("e.fin_garantie BETWEEN current_date AND current_date + 60")}) AS garanties_echeance,
       (SELECT count(*)::int FROM contrats ct WHERE ct.actif AND ct.date_fin IS NOT NULL AND ct.date_fin <= current_date + 60${ctPerim}) AS contrats_echeance,
-      (SELECT count(*)::int FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id JOIN contrats ct ON ct.id=e.contrat_id ${andI("ct.actif AND ct.sla_delai_h IS NOT NULL AND i.type='curatif' AND i.statut IN ('demandee','planifiee','en_cours') AND now() > i.date_demande + (ct.sla_delai_h::float8 * interval '1 hour')")}) AS sla_depasses,
+      (SELECT count(*)::int FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id JOIN contrats ct ON ct.id=e.contrat_id ${andI("ct.actif AND ct.sla_delai_h IS NOT NULL AND i.type='curatif' AND i.statut IN ('demandee','planifiee','en_cours','attente_pieces') AND now() > i.date_demande + (ct.sla_delai_h::float8 * interval '1 hour')")}) AS sla_depasses,
       ${has(ctx, "ach.v") ? `(SELECT count(*)::int FROM demandes_achat da WHERE da.statut='a_valider'${daPerim})` : "0"} AS achats_a_valider,
       ${has(ctx, "valider") ? `(SELECT count(*)::int FROM propositions p JOIN users u ON u.id=p.user_id WHERE p.statut='en_attente' AND ${propScope()})` : "0"} AS propositions`))[0];
     const [stocks, interventions, plans] = await Promise.all([
       q(`SELECT s.id, s.reference, s.designation, s.quantite, s.unite, s.seuil_alerte FROM stocks s ${andS("s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte")} ORDER BY (s.quantite - s.seuil_alerte) LIMIT 8`),
-      q(`${RES.interventions.select} ${RES.interventions.from} ${andI("i.statut IN ('demandee','planifiee','en_cours')")} ORDER BY CASE i.priorite WHEN 'urgente' THEN 1 WHEN 'haute' THEN 2 WHEN 'normale' THEN 3 ELSE 4 END, i.date_demande LIMIT 8`),
+      q(`${RES.interventions.select} ${RES.interventions.from} ${andI("i.statut IN ('demandee','planifiee','en_cours','attente_pieces')")} ORDER BY CASE i.priorite WHEN 'urgente' THEN 1 WHEN 'haute' THEN 2 WHEN 'normale' THEN 3 ELSE 4 END, i.date_demande LIMIT 8`),
       q(`${RES.plans.select} ${RES.plans.from} ${andP(`p.actif AND ${BIENTOT}`)} ORDER BY p.prochaine_date NULLS FIRST LIMIT 8`),
     ]);
     return json({ kpi, stocks, interventions, plans });
@@ -938,7 +941,7 @@ async function handle(req, segs, url, inject) {
     const [eqs, ivs, coutSite, top, mensuel, total] = await Promise.all([
       q(`SELECT ${SID} AS site_id, ${SNOM} AS site, count(*)::int AS equipements, count(*) FILTER (WHERE e.statut='en_panne')::int AS en_panne FROM equipements e ${J} ${wrap(E, cSite)} GROUP BY 1,2`),
       q(`SELECT ${SID} AS site_id, ${SNOM} AS site,
-          count(*) FILTER (WHERE i.statut IN ('demandee','planifiee','en_cours'))::int AS ouvertes,
+          count(*) FILTER (WHERE i.statut IN ('demandee','planifiee','en_cours','attente_pieces'))::int AS ouvertes,
           count(*) FILTER (WHERE i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date)::int AS en_retard,
           count(*) FILTER (WHERE i.type='curatif' AND ${per})::int AS pannes,
           count(*) FILTER (WHERE i.type='preventif' AND ${per})::int AS preventives,
@@ -1914,7 +1917,7 @@ async function handle(req, segs, url, inject) {
     const sq = url.searchParams.get("q");
     if (sq && d.search) { params.push(`%${sq}%`); where.push("(" + d.search.map((c2) => `${c2} ILIKE $${params.length}`).join(" OR ") + ")"); }
     if (a === "interventions") {
-      if (url.searchParams.get("ouvertes") === "1") where.push("i.statut IN ('demandee','planifiee','en_cours')");
+      if (url.searchParams.get("ouvertes") === "1") where.push("i.statut IN ('demandee','planifiee','en_cours','attente_pieces')");
       if (url.searchParams.get("mine") === "1") { params.push(me.id); where.push(`(i.assigne_id=$${params.length} OR i.demandeur_id=$${params.length})`); }
     }
     if (a === "equipements" && url.searchParams.get("site")) { params.push(url.searchParams.get("site")); where.push(`(l.id=$${params.length} OR l.parent_id=$${params.length})`); }

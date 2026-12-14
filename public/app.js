@@ -35,14 +35,14 @@ const L = {
   criticite: { faible: 'Faible', normale: 'Normale', haute: 'Haute', critique: 'Critique' },
   type: { curatif: 'Curatif', preventif: 'Préventif', amelioration: 'Amélioration' },
   priorite: { basse: 'Basse', normale: 'Normale', haute: 'Haute', urgente: 'Urgente' },
-  statutIn: { demandee: 'Demandée', planifiee: 'Planifiée', en_cours: 'En cours', terminee: 'Terminée', annulee: 'Annulée' },
+  statutIn: { demandee: 'Demandée', planifiee: 'Planifiée', en_cours: 'En cours', attente_pieces: 'En attente de pièces', terminee: 'Terminée', annulee: 'Annulée' },
   stockType: { piece: 'Pièce détachée', matiere: 'Matière première', consommable: 'Consommable', outillage: 'Outillage' },
   role: { admin: 'Administrateur', pilote: 'Pilote', technicien: 'Technicien', responsable: 'Responsable Opérations', formateur: 'Formateur', apprenant: 'Apprenti', utilisateur: 'Utilisateur', lecteur: 'Lecteur', prestataire: 'Prestataire' },
   perimetre: { tous: 'Tout le site', pedagogique: 'Pédagogique', batiment: 'Bâtiment' },
 };
 const BADGE = {
   statutEq: { en_service: 'b-ok', en_panne: 'b-warn', en_maintenance: 'b-mag', hors_service: 'b-dark' },
-  statutIn: { terminee: 'b-ok', annulee: 'b-dark', en_cours: 'b-mag', demandee: 'b-warn', planifiee: '' },
+  statutIn: { terminee: 'b-ok', annulee: 'b-dark', en_cours: 'b-mag', demandee: 'b-warn', planifiee: '', attente_pieces: 'b-warn' },
   priorite: { urgente: 'b-warn', haute: 'b-amb', normale: '', basse: '' },
   criticite: { critique: 'b-warn', haute: 'b-amb', normale: '', faible: '' },
   domaine: { pedagogique: 'b-ped', batiment: 'b-bat' },
@@ -394,6 +394,7 @@ async function vDashboard() {
    <div class="tiles">
     ${tile(k.en_panne, 'Équipements en panne', '#/equipements?statut=en_panne', 'red', 'alerte')}
     ${tile(k.a_traiter, 'Demandes à traiter', '#/interventions?statut=demandee', 'blue', 'interventions')}
+    ${k.attente_pieces > 0 ? tile(k.attente_pieces, 'En attente de pièces', '#/interventions?statut=attente_pieces', 'amber', 'stocks') : ''}
     ${tile(k.en_retard, 'Interventions en retard', '#/interventions', 'amber', 'preventif')}
     ${tile(k.stocks_alerte, 'Stocks sous le seuil', '#/stocks?alerte=1', 'teal', 'stocks')}
    </div>
@@ -562,7 +563,7 @@ async function cptHist(id) {
 }
 async function eqOpen(id) {
   const d = await api(`equipements/${id}/fiche`); const e = d.equipement;
-  const ouv = d.interventions.filter((r) => ['demandee', 'planifiee', 'en_cours'].includes(r.statut)).slice(0, 3);
+  const ouv = d.interventions.filter((r) => ['demandee', 'planifiee', 'en_cours', 'attente_pieces'].includes(r.statut)).slice(0, 3);
   openModal(`${head(`${esc(e.code)} · ${esc(e.nom)}`)}
    ${can('iv.c') || can('iv.w') ? `<div class="qbar">${can('iv.c') || can('iv.w') ? `<button class="btn big" data-act="iv-new" data-eq="${e.id}">⚠ Signaler un problème</button>` : ''}${ouv.map((r) => `<button class="btn big sec" data-act="iv-open" data-id="${r.id}">#${r.id} · ${esc(r.titre)} <small>(${esc(L.statutIn[r.statut])})</small></button>`).join('')}</div>` : ''}
    <div>${badge('domaine', e.domaine)} ${badge('statutEq', e.statut)} ${badge('criticite', e.criticite)} ${e.sous_garantie ? '<span class="badge b-ok">Sous garantie</span>' : ''}</div>
@@ -797,7 +798,7 @@ async function ivForm(id, eqId) {
     set('titre', m.titre); set('description', m.description || ''); set('type', m.type); set('priorite', m.priorite); set('checklist', (m.checklist || []).map((x) => x.t).join('\n')); });
 }
 const ivCkOld = {};
-const NEXT = { demandee: [['planifiee', 'Planifier'], ['en_cours', 'Démarrer'], ['annulee', 'Annuler']], planifiee: [['en_cours', 'Démarrer'], ['terminee', 'Terminer'], ['annulee', 'Annuler']], en_cours: [['terminee', 'Terminer'], ['annulee', 'Annuler']], terminee: [['en_cours', 'Rouvrir']], annulee: [['demandee', 'Rouvrir']] };
+const NEXT = { demandee: [['planifiee', 'Planifier'], ['en_cours', 'Démarrer'], ['attente_pieces', 'Attente de pièces'], ['annulee', 'Annuler']], planifiee: [['en_cours', 'Démarrer'], ['attente_pieces', 'Attente de pièces'], ['terminee', 'Terminer'], ['annulee', 'Annuler']], en_cours: [['attente_pieces', 'Attente de pièces'], ['terminee', 'Terminer'], ['annulee', 'Annuler']], attente_pieces: [['en_cours', 'Reprendre'], ['terminee', 'Terminer'], ['annulee', 'Annuler']], terminee: [['en_cours', 'Rouvrir']], annulee: [['demandee', 'Rouvrir']] };
 const chronoKey = (id) => 'marcel_chrono_' + id;
 let chronoTick = null;
 function ivTemps(i) {
@@ -815,7 +816,7 @@ async function ivOpen(id) {
    <dl class="dl"><dt>Équipement</dt><dd>${esc(i.equipement_code ? `${i.equipement_code} · ${i.equipement_nom}` : '—')}</dd><dt>Demandeur</dt><dd>${esc(i.demandeur || '—')} · ${fmtDate(i.date_demande)}</dd>
    <dt>Assigné à</dt><dd>${esc(i.assigne || '—')}</dd><dt>Date prévue</dt><dd>${fmtDate(i.date_prevue)}</dd><dt>Clôture</dt><dd>${i.date_cloture ? fmtDT(i.date_cloture) : '—'}${i.duree_heures ? ` · ${num(i.duree_heures)} h` : ''}</dd>
    <dt>Position GPS</dt><dd>${geoLink(i.lat, i.lon, i.precision_m)}</dd><dt>Description</dt><dd>${esc(i.description || '—')}</dd>${i.commentaire_cloture ? `<dt>Compte rendu</dt><dd>${esc(i.commentaire_cloture)}</dd>` : ''}</dl>
-   ${wr || own ? `<div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${NEXT[i.statut].map(([s, l]) => `<button class="btn ${s === 'annulee' ? 'dng' : ''}" data-act="iv-status" data-id="${i.id}" data-s="${s}">${l}</button>`).join('')}<button class="btn sec noprint" data-act="print">Imprimer / PDF</button>${wr ? `<button class="btn sec" data-act="iv-edit" data-id="${i.id}">Modifier</button>` : ''}${can('del') ? `<button class="btn dng" data-act="iv-del" data-id="${i.id}">Supprimer</button>` : ''}</div>` : ''}
+   ${wr || own ? `<div class="actions" style="justify-content:flex-start;margin:0 0 1rem">${NEXT[i.statut].map(([s, l]) => `<button class="btn ${s === 'annulee' ? 'dng' : ''}" data-act="iv-status" data-id="${i.id}" data-s="${s}">${l}</button>`).join('')}<button class="btn sec noprint" data-act="print">Imprimer / PDF</button>${i.statut === 'attente_pieces' && achatsOk() && can('ach') ? `<button class="btn sec" data-act="iv-da" data-id="${i.id}" data-t="${esc(i.titre)}">Créer une demande d’achat</button>` : ''}${wr ? `<button class="btn sec" data-act="iv-edit" data-id="${i.id}">Modifier</button>` : ''}${can('del') ? `<button class="btn dng" data-act="iv-del" data-id="${i.id}">Supprimer</button>` : ''}</div>` : ''}
    <h3>Signature du demandeur</h3>${d.signature ? `<figure class="sigfig"><img src="${d.signature.image}" alt="Signature de ${esc(d.signature.signataire)}" width="300" height="100"><figcaption class="small">${esc(d.signature.signataire)} · signé le ${fmtDT(d.signature.created_at)}</figcaption></figure>` : `<p class="small">Non signée.</p>${!isAppPrenti() && (wr || i.demandeur_id === S.user.id) ? `<button class="btn sec sm noprint" data-act="iv-sign" data-id="${i.id}">Signer</button>` : ''}`}
    ${Array.isArray(i.checklist) && i.checklist.length ? `<h3>Check-list <span class="small" id="ckp">${i.checklist.filter((x) => x.ok).length}/${i.checklist.length}</span></h3><ul class="cklist">${i.checklist.map((x, k) => `<li><label><input type="checkbox" data-ivck="${i.id}" data-k="${k}" ${x.ok ? 'checked' : ''} ${wr || own ? '' : 'disabled'}> <span>${esc(x.t)}</span></label></li>`).join('')}</ul>` : ''}
    ${wr || own ? ivTemps(i) : (i.duree_heures || i.cout_externe ? `<p class="small">Temps passé : ${num(i.duree_heures || 0)} h${i.cout_externe ? ' · sous-traitance ' + eur(i.cout_externe) : ''}</p>` : '')}
@@ -1309,6 +1310,7 @@ const A = {
   'sig-clear': () => sigClear(), 'sig-name': () => sigFromName(),
   'iv-sign': (d) => { openModal(`${head('Signature du demandeur')}<div id="sgf">${sigBlock(`${S.user.prenom || ''} ${S.user.nom || ''}`.trim())}<div id="ferr" role="alert"></div><div class="actions"><button type="button" class="btn sec" data-act="iv-open" data-id="${d.id}">Annuler</button><button type="button" class="btn" data-act="iv-sign-ok" data-id="${d.id}">Enregistrer la signature</button></div></div>`); sigInit(); },
   'iv-sign-ok': async (d) => { try { if (!(await sigSend(d.id))) return formErr('#ferr', 'Dessinez la signature ou utilisez « Signer avec mon nom »'); } catch (e) { return formErr('#ferr', e.message); } toast('Signature enregistrée'); await ivOpen(d.id); render(); },
+  'iv-da': (d) => { closeModal(); daForm(null, { objet: `Pièces pour l’intervention #${d.id} — ${d.t}` }); },
   'iv-new': (d) => ivForm(null, d.eq), 'iv-open': (d) => ivOpen(d.id), 'iv-edit': (d) => ivForm(d.id),
   'iv-del': async (d) => { if (askDel('cette intervention')) { await api('interventions/' + d.id, 'DELETE'); closeModal(); toast('Supprimée'); render(); } },
   'iv-status': async (d) => {

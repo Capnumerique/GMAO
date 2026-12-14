@@ -85,6 +85,10 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] Admin › Utilisateurs › fiche d'un utilisateur › « Réinitialiser la double authentification » : il peut se reconnecter sans code.
 - [ ] Journal › « Vérifier l'intégrité » (admin) : « Chaîne intègre » avec l'empreinte de tête. Variante : ajouter `MFA_ROLES=admin` dans `.env`, relancer `docker compose up -d` : l'admin doit configurer la double authentification avant d'accéder à l'application.
 
+**Attente de pièces** (compte `pilote`)
+- [ ] Ouvrir une intervention en cours › « Attente de pièces » : le statut change, la fiche propose « Créer une demande d'achat » (objet prérempli). « Reprendre » remet l'intervention en cours.
+- [ ] Tableau de bord : tuile « En attente de pièces ». L'intervention reste comptée parmi les ouvertes et dans les délais de contrat, mais n'est plus relancée comme « en retard ». Le récapitulatif e-mail la signale après 7 jours d'attente.
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.

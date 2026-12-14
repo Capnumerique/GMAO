@@ -832,5 +832,20 @@ r = await call("GET", "/api/journal/verification", null, adm); ck("journal : cha
 r = await call("GET", "/api/journal", null, adm); ck("journal : liste sans l'empreinte, avec l'acteur", r.s === 200 && !("hash" in r.j[0]) && r.j.some((x) => x.utilisateur === "v19del@t.fr"), r.j[0]);
 r = await call("GET", "/api/journal", null, adm); ck("journal : connexions tracées", r.j.some((x) => x.action === "connexion") && r.j.some((x) => x.action === "mfa_active"), r.j.slice(0, 3));
 
+// --- v20 : statut « En attente de pièces »
+const v20_k0 = (await call("GET", "/api/dashboard", null, adm)).j.kpi;
+r = await call("POST", "/api/interventions", { titre: "Attente pièces V20", equipement_id: v18_eq, type: "curatif", statut: "en_cours", date_prevue: "2020-01-01" }, adm); const v20_iv = r.j.id; ck("intervention créée", r.s === 201, r.j);
+r = await call("PUT", `/api/interventions/${v20_iv}`, { statut: "attente_pieces" }, adm); ck("passage en attente de pièces", r.s === 200 && r.j.statut === "attente_pieces" && r.j.attente_depuis, r.j);
+const v20_k1 = (await call("GET", "/api/dashboard", null, adm)).j.kpi;
+ck("dashboard : compte l'attente, reste ouverte, n'est plus en retard", v20_k1.attente_pieces - v20_k0.attente_pieces === 1 && v20_k1.ouvertes - v20_k0.ouvertes === 1 && v20_k1.en_retard === v20_k0.en_retard, [v20_k0, v20_k1]);
+r = await call("GET", "/api/interventions?statut=attente_pieces", null, adm); ck("filtre par statut", r.j.some((x) => x.id === v20_iv), r.j.length);
+await v17_tdb.query("UPDATE interventions SET attente_depuis = now() - interval '9 days' WHERE id=$1", [v20_iv]);
+const v20_n = mails.length;
+await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } }));
+const v20_m = mails.slice(v20_n).map((x) => x.body.textContent || "").join(" ");
+ck("récapitulatif : attente de pièces depuis plus de 7 jours", /en attente de pièces depuis plus de 7 jours/.test(v20_m) && /Attente pièces V20/.test(v20_m), v20_m.slice(0, 200));
+r = await call("PUT", `/api/interventions/${v20_iv}`, { statut: "en_cours" }, adm); ck("reprise : date d'attente effacée", r.s === 200 && r.j.attente_depuis === null, r.j);
+r = await call("PUT", `/api/interventions/${v20_iv}`, { statut: "attente_pieces" }, adm); r = await call("PUT", `/api/interventions/${v20_iv}`, { statut: "terminee", duree_heures: 2 }, adm); ck("clôture depuis l'attente", r.s === 200 && r.j.statut === "terminee" && r.j.attente_depuis === null && r.j.date_cloture, r.j);
+
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);
