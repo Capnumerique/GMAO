@@ -93,6 +93,9 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] Un équipement est en panne (intervention curative ouverte) et un préventif planifié arrive à sa date : à l'ouverture du tableau de bord, sa date avance de 7 jours, le badge « Reportée 1 fois » et le commentaire « Automatique » apparaissent sur la fiche. Un contrôle réglementaire sur le même équipement ne bouge pas.
 - [ ] Une fois la panne clôturée, plus de report.
 
+**Résumé hebdomadaire** (compte `admin`, Mailpit)
+- [ ] Lancer `curl -X POST "http://localhost:8080/api/cron/notifications?hebdo=1" -H "x-cron-token: <CRON_TOKEN>"` : un mail « Résumé de la semaine » arrive pour chaque admin, responsable et pilote ayant les notifications actives, avec trois blocs (semaine écoulée, à surveiller, semaine à venir). Un pilote limité au bâtiment ne voit que le bâtiment.
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.

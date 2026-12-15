@@ -9,6 +9,7 @@ execSync("node scripts/build.mjs", { stdio: "inherit", env: { ...process.env, DB
 process.env.BREVO_API_KEY = "test-key"; process.env.MAIL_FROM = "marcel@test.fr"; process.env.CRON_TOKEN = "c".repeat(40);
 const mails = []; let mailStatus = 201;
 globalThis.fetch = async (url, opts) => { if (String(url).includes("api.brevo.com")) { mails.push({ url: String(url), headers: opts.headers, body: JSON.parse(opts.body) }); return new Response(mailStatus === 201 ? "{}" : "refusé", { status: mailStatus }); } throw new Error("fetch inattendu " + url); };
+process.env.RESUME_HEBDO = "0"; // le résumé hebdomadaire dépend du jour : les tests le déclenchent explicitement (?hebdo=1)
 process.env.JWT_SECRET = "x".repeat(40); process.env.SETUP_CODE = "code123"; process.env.DATABASE_URL = "pglite"; process.env.DOCS_DIR = mkdtempSync(join(tmpdir(), "marcel-docs-"));
 const { default: app } = await import(new URL("../dist-test/index.mjs", import.meta.url));
 let pass = 0, failn = 0;
@@ -878,6 +879,19 @@ await call("PUT", `/api/interventions/${v21_panne}`, { statut: "terminee", duree
 await v17_tdb.query("UPDATE interventions SET date_prevue = current_date, report_nb = 0 WHERE id=$1", [v21_ivP]);
 await call("GET", "/api/dashboard", null, adm);
 ck("équipement de nouveau disponible : pas de report", (await v17_tdb.query("SELECT report_nb FROM interventions WHERE id=$1", [v21_ivP])).rows[0].report_nb === 0);
+
+// --- v22 : résumé hebdomadaire
+const v22_n = mails.length;
+r = await app.fetch(new Request("https://t.local/api/cron/notifications?hebdo=1", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } })); const v22_j = await r.json();
+const v22_m = mails.slice(v22_n).filter((x) => /Résumé de la semaine/.test(x.body.subject || ""));
+ck("résumé hebdomadaire envoyé (forcé)", v22_j.resume && v22_j.resume.envoye === true && v22_m.length === v22_j.resume.destinataires && v22_m.length >= 1, v22_j.resume);
+const v22_t = v22_m.map((x) => x.body.textContent || "").join(" ");
+ck("résumé : trois sections et chiffres", /La semaine écoulée/.test(v22_t) && /À surveiller/.test(v22_t) && /La semaine à venir/.test(v22_t) && /intervention\(s\) ouverte\(s\), \d+ clôturée/.test(v22_t) && /Équipement le plus en panne/.test(v22_t), v22_t.slice(0, 300));
+ck("résumé : réservé aux admin, responsables et pilotes", v22_m.every((x) => x.body.to.every((d) => !/lec|tec|usr|pre|fo/.test(d.email.split("@")[0].replace(/pilote|pil/g, "")))), v22_m.map((x) => x.body.to));
+delete process.env.RESUME_HEBDO;
+r = await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } })); const v22_j2 = await r.json();
+process.env.RESUME_HEBDO = "0";
+ck("résumé : une seule fois par semaine (hors force)", v22_j2.resume && v22_j2.resume.envoye === false && /déjà envoyé|hors jour/.test(v22_j2.resume.raison), v22_j2.resume);
 
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);

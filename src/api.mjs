@@ -621,7 +621,7 @@ async function construireDigest(u, appUrl) {
   const text = `Bonjour ${u.prenom || u.nom},\n\n${blocs.map((b) => `${b.titre}\n${b.lignes.map((l) => " - " + l).join("\n")}`).join("\n\n")}\n\nOuvrir GMAO Promeo : ${appUrl}\n\n${SIGNATURE_TXT}`;
   return { sujet, html, text, n };
 }
-export async function lancerNotifications(appUrl) {
+export async function lancerNotifications(appUrl, { hebdo = false } = {}) {
   await reporterPreventifs().catch(() => {});
   if (!mailOk()) return { envoyes: 0, erreurs: 0, ignore: "Envoi d'e-mails non configuré" };
   const users = await q(`SELECT id, email, nom, prenom, role, perimetre FROM users WHERE actif AND notif AND email LIKE '%@%' AND role IN ('admin','responsable','technicien','pilote','formateur','prestataire')
@@ -638,7 +638,8 @@ export async function lancerNotifications(appUrl) {
     }
   }
   const rapport = await rapportMensuel(appUrl).catch((e) => ({ envoye: false, raison: String(e.message || e).slice(0, 120) }));
-  return { envoyes, erreurs, destinataires: users.length, rapport };
+  const resume = await resumeHebdo(appUrl, hebdo).catch((e) => ({ envoye: false, raison: String(e.message || e).slice(0, 120) }));
+  return { envoyes, erreurs, destinataires: users.length, rapport, resume };
 }
 const MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 /** Bilan mensuel des coûts envoyé aux administrateurs durant les premiers jours du mois. */
@@ -662,6 +663,63 @@ async function rapportMensuel(appUrl, force = false) {
     const html = `<div style="background:#EAF0F4;padding:20px 0"><table role="presentation" style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;overflow:hidden;font-family:Arial,sans-serif;width:100%"><tr><td style="background:#015B7D;color:#fff;padding:18px 24px"><div style="font-size:24px;font-weight:bold;letter-spacing:1px">GMAO Promeo</div><div style="font-size:12px;opacity:.85">${escH(titre)}</div></td></tr><tr><td style="padding:22px 24px;color:#181818;font-size:14px;line-height:1.5"><p style="margin:0 0 10px">Bonjour ${escH(u.prenom || u.nom)}, voici le bilan financier de la maintenance.</p><ul style="margin:0;padding-left:20px">${lignes.map((l) => `<li style="margin:4px 0">${escH(l)}</li>`).join("")}</ul><p style="margin:18px 0 0;font-size:12px;color:#4A4A49">Le coût des pièces utilise le prix unitaire actuel ; les heures sont valorisées au taux horaire en vigueur lors de la clôture.</p><p style="margin:18px 0 0"><a href="${escH(appUrl)}#/couts" style="background:#015B7D;color:#fff;text-decoration:none;padding:10px 20px;border-radius:20px;font-weight:bold;display:inline-block">Voir le détail</a></p>${signatureHtml()}</td></tr></table></div>`;
     try { await envoyerMail({ to: u.email, nom: `${u.prenom || ""} ${u.nom}`.trim(), sujet, html, text: `${titre}\n\n${lignes.map((l) => " - " + l).join("\n")}\n\n${appUrl}\n\n${SIGNATURE_TXT}` }); await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut) VALUES ($1,$2,$3,$4,'envoye')", [u.id, u.email, sujet, lignes.length]); n++; }
     catch (e) { await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut, erreur) VALUES ($1,$2,$3,$4,'erreur',$5)", [u.id, u.email, sujet, lignes.length, String(e.message || e).slice(0, 300)]).catch(() => {}); }
+  }
+  return { envoye: n > 0, destinataires: n };
+}
+/** Résumé hebdomadaire : envoyé le lundi (rattrapage possible mardi et mercredi) aux administrateurs, responsables et pilotes, une seule fois par semaine.
+ *  Il couvre les 7 derniers jours et annonce la semaine à venir, dans le périmètre de chaque destinataire. */
+async function resumeHebdo(appUrl, force = false) {
+  const jour = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Paris" })).getDay(); // 1 = lundi
+  if (!force && process.env.RESUME_HEBDO === "0") return { envoye: false, raison: "désactivé" };
+  if (!force && ![1, 2, 3].includes(jour)) return { envoye: false, raison: "hors jour d'envoi" };
+  const deja = Number((await q("SELECT count(*)::int AS n FROM notifications_log WHERE sujet LIKE 'GMAO Promeo · Résumé de la semaine%' AND statut='envoye' AND created_at >= date_trunc('week', now())"))[0].n);
+  if (deja && !force) return { envoye: false, raison: "déjà envoyé" };
+  const dest = await q("SELECT id, email, nom, prenom, role, perimetre FROM users WHERE actif AND notif AND role IN ('admin','responsable','pilote') AND email LIKE '%@%' AND (expire_le IS NULL OR expire_le >= current_date) ORDER BY id LIMIT 50");
+  const jr = new Date().toLocaleDateString("fr-FR", { day: "numeric", month: "long", timeZone: "Europe/Paris" });
+  const sujet = `GMAO Promeo · Résumé de la semaine — ${jr}`;
+  let n = 0;
+  for (const u of dest) {
+    const dom = u.perimetre === "tous" ? null : (u.perimetre === "batiment" ? "batiment" : "pedagogique");
+    const perim = dom ? `AND e.domaine='${dom}'` : "", permS = dom ? `AND s.domaine='${dom}'` : "";
+    const W = "now() - interval '7 days'";
+    const k = (await q(`SELECT
+        count(*) FILTER (WHERE i.date_demande >= ${W})::int AS creees,
+        count(*) FILTER (WHERE i.statut='terminee' AND i.date_cloture >= ${W})::int AS cloturees,
+        count(*) FILTER (WHERE i.type='curatif' AND i.date_demande >= ${W})::int AS pannes,
+        count(*) FILTER (WHERE i.type='preventif' AND i.statut='terminee' AND i.date_cloture >= ${W})::int AS prev_faits,
+        count(*) FILTER (WHERE i.statut IN ('demandee','planifiee','en_cours','attente_pieces'))::int AS ouvertes,
+        count(*) FILTER (WHERE i.statut IN ('planifiee','en_cours') AND i.date_prevue < current_date)::int AS retard,
+        count(*) FILTER (WHERE i.statut='attente_pieces')::int AS attente,
+        round((avg(extract(epoch FROM (i.date_cloture - i.date_demande))/3600) FILTER (WHERE i.statut='terminee' AND i.date_cloture >= ${W}))::numeric, 1)::float8 AS delai_h
+      FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL ${perim}`))[0];
+    const top = await q(`SELECT e.code, e.nom, count(*)::int AS n FROM interventions i JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND i.type='curatif' AND i.date_demande >= ${W} ${perim} GROUP BY e.code, e.nom ORDER BY n DESC, e.code LIMIT 3`);
+    const av = (await q(`SELECT
+        (SELECT count(*)::int FROM interventions i JOIN equipements e ON e.id=i.equipement_id WHERE i.sandbox_id IS NULL AND i.type='preventif' AND i.statut='planifiee' AND i.date_prevue BETWEEN current_date AND current_date + 7 ${perim}) AS prev_prevus,
+        (SELECT count(*)::int FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.prochaine_date BETWEEN current_date AND current_date + 7 ${perim}) AS plans_7j,
+        (SELECT count(*)::int FROM plans_preventifs p JOIN equipements e ON e.id=p.equipement_id WHERE p.sandbox_id IS NULL AND p.actif AND p.reglementaire AND p.prochaine_date <= current_date + 30 ${perim}) AS reg_30j,
+        (SELECT count(*)::int FROM contrats ct WHERE ct.actif AND ct.date_fin IS NOT NULL AND ct.date_fin <= current_date + 30 ${dom ? `AND (ct.domaine IS NULL OR ct.domaine='${dom}')` : ""}) AS contrats_30j,
+        (SELECT count(*)::int FROM demandes_achat da WHERE da.statut='a_valider' ${dom ? `AND da.domaine='${dom}'` : ""}) AS achats_valider,
+        (SELECT count(*)::int FROM stocks s WHERE s.sandbox_id IS NULL AND s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte ${permS}) AS stocks_alerte`))[0];
+    const sections = [
+      { titre: "La semaine écoulée (7 jours)", couleur: "#015B7D", lignes: [
+        `${k.creees} intervention(s) ouverte(s), ${k.cloturees} clôturée(s)`, `${k.pannes} panne(s) (interventions curatives), ${k.prev_faits} préventif(s) réalisé(s)`,
+        k.delai_h === null ? "Délai moyen de clôture : aucune intervention clôturée cette semaine" : `Délai moyen entre la demande et la clôture : ${String(k.delai_h).replace(".", ",")} h`,
+        ...top.map((t) => `Équipement le plus en panne : ${t.code} ${t.nom} (${t.n} panne${t.n > 1 ? "s" : ""})`).slice(0, 3)] },
+      { titre: "À surveiller", couleur: k.retard ? "#E3051A" : "#015B7D", lignes: [
+        `${k.ouvertes} intervention(s) ouverte(s) au total, dont ${k.retard} en retard et ${k.attente} en attente de pièces`,
+        `${av.stocks_alerte} article(s) de stock sous le seuil d'alerte`, ...(av.achats_valider ? [`${av.achats_valider} demande(s) d'achat à valider`] : [])] },
+      { titre: "La semaine à venir", couleur: "#0EA3DD", lignes: [
+        `${av.prev_prevus} intervention(s) préventive(s) planifiée(s) et ${av.plans_7j} plan(s) à échéance dans les 7 jours`,
+        `${av.reg_30j} contrôle(s) réglementaire(s) à échéance dans les 30 jours (ou en retard)`, `${av.contrats_30j} contrat(s) de maintenance à échéance dans les 30 jours`] },
+    ];
+    const html = `<div style="background:#EAF0F4;padding:20px 0"><table role="presentation" style="max-width:640px;margin:0 auto;background:#fff;border-radius:10px;overflow:hidden;font-family:Arial,sans-serif;width:100%"><tr><td style="background:#015B7D;color:#fff;padding:18px 24px"><div style="font-size:24px;font-weight:bold;letter-spacing:1px">GMAO Promeo</div><div style="font-size:12px;opacity:.85">Résumé de la semaine</div></td></tr>
+      <tr><td style="padding:22px 24px;color:#181818;font-size:14px;line-height:1.5"><p style="margin:0 0 14px">Bonjour ${escH(u.prenom || u.nom)}, voici le point de la semaine${dom ? " (périmètre " + (dom === "batiment" ? "bâtiment" : "pédagogique") + ")" : ""}.</p>
+      ${sections.map((b) => `<h3 style="margin:18px 0 6px;font-size:15px;color:${b.couleur};border-left:4px solid ${b.couleur};padding-left:8px">${escH(b.titre)}</h3><ul style="margin:0;padding-left:20px">${b.lignes.map((l) => `<li style="margin:3px 0">${escH(l)}</li>`).join("")}</ul>`).join("")}
+      <p style="margin:22px 0 0"><a href="${escH(appUrl)}" style="background:#015B7D;color:#fff;text-decoration:none;padding:10px 20px;border-radius:20px;font-weight:bold;display:inline-block">Ouvrir GMAO Promeo</a></p>${signatureHtml()}</td></tr></table></div>`;
+    const text = `Bonjour ${u.prenom || u.nom},\n\n${sections.map((b) => `${b.titre}\n${b.lignes.map((l) => " - " + l).join("\n")}`).join("\n\n")}\n\nOuvrir GMAO Promeo : ${appUrl}\n\n${SIGNATURE_TXT}`;
+    const nb = sections.reduce((t, b) => t + b.lignes.length, 0);
+    try { await envoyerMail({ to: u.email, nom: `${u.prenom || ""} ${u.nom}`.trim(), sujet, html, text }); await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut) VALUES ($1,$2,$3,$4,'envoye')", [u.id, u.email, sujet, nb]); n++; }
+    catch (e) { await q("INSERT INTO notifications_log (user_id, destinataire, sujet, nb_points, statut, erreur) VALUES ($1,$2,$3,$4,'erreur',$5)", [u.id, u.email, sujet, nb, String(e.message || e).slice(0, 300)]).catch(() => {}); }
   }
   return { envoye: n > 0, destinataires: n };
 }
@@ -756,7 +814,7 @@ async function handle(req, segs, url, inject) {
  if (a === "cron" && b === "notifications" && method === "POST") {
     const tok = process.env.CRON_TOKEN || "";
     if (tok.length < 20 || !sameStr(tok, req.headers.get("x-cron-token") || "")) fail(403, "Jeton invalide");
-    return json(await lancerNotifications(process.env.APP_URL || new URL(req.url).origin));
+    return json(await lancerNotifications(process.env.APP_URL || new URL(req.url).origin, { hebdo: url.searchParams.get("hebdo") === "1" }));
   }
 
   // ---------- Authentifié
