@@ -15,7 +15,7 @@ writeFileSync("dist/assets.mjs", "export default " + JSON.stringify(out) + ";\n"
 const external = process.env.EXTERNAL ? process.env.EXTERNAL.split(",") : [];
 const alias = process.env.DB_SHIM ? { pg: process.env.DB_SHIM } : {};
 await build({
-  entryPoints: ["src/index.mjs"], outfile: process.env.OUT || "dist/app.mjs", bundle: true, platform: "node", format: "esm", target: "node24", minify: false, alias, external,
+  entryPoints: ["src/index.mjs"], outfile: process.env.OUT || "dist/app.mjs", bundle: true, platform: "node", format: "esm", target: "node24", minify: false, alias, external, sourcemap: false,
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
 });
 console.log("build ok —", Object.keys(out).length, "fichiers embarqués");

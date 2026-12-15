@@ -5,6 +5,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node test/run.mjs",
+    "coverage": "c8 --reporter=text-summary --reporter=lcov --include=dist-test/** node test/run.mjs && node scripts/couverture.mjs",
+    "sbom": "node scripts/sbom.mjs",
     "demo": "node test/serve.mjs 8787"
   },
   "keywords": [],
@@ -21,6 +23,7 @@
   "type": "module",
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.11",
+    "c8": "^12.0.0",
     "esbuild": "^0.28.2"
   }
 }

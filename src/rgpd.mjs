@@ -11,7 +11,7 @@ export const REGISTRE_RGPD = {
   note: "Document de travail préparé à partir du fonctionnement réel de l'application. Les durées de conservation sont des propositions : elles doivent être validées par le responsable de traitement et le délégué à la protection des données (DPO) de Promeo avant toute diffusion.",
   responsable: "Promeo Formation — site de Beauvais (responsable de traitement)",
   dpo: "À renseigner (délégué à la protection des données de l'organisme)",
-  hebergement: "Machine virtuelle hébergée par Promeo (Docker : base PostgreSQL et documents sur volumes). À compléter avec le lieu d'hébergement et l'hébergeur.",
+  hebergement: "Serveurs internes de Cap Numérique (Promeo), sur une machine virtuelle dédiée (Docker : base PostgreSQL et documents sur volumes). Aucun hébergement externe ni transfert hors de l'organisme, hors service d'envoi d'e-mails.",
   sous_traitants: "Service d'envoi d'e-mails (SMTP de l'organisme ou Brevo) : reçoit l'adresse e-mail du destinataire et le contenu du message. Aucune autre transmission hors de Promeo.",
   traitements: [
     { id: "T1", nom: "Gestion des comptes et authentification",
