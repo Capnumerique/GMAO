@@ -96,6 +96,11 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 **Résumé hebdomadaire** (compte `admin`, Mailpit)
 - [ ] Lancer `curl -X POST "http://localhost:8080/api/cron/notifications?hebdo=1" -H "x-cron-token: <CRON_TOKEN>"` : un mail « Résumé de la semaine » arrive pour chaque admin, responsable et pilote ayant les notifications actives, avec trois blocs (semaine écoulée, à surveiller, semaine à venir). Un pilote limité au bâtiment ne voit que le bâtiment.
 
+**RGPD** (compte `admin`)
+- [ ] Menu « Registre RGPD » : 7 traitements lisibles, bandeau « Document de travail », impression PDF propre.
+- [ ] Utilisateurs › fiche d'un compte de test › « Exporter les données (RGPD) » : un fichier JSON se télécharge (profil sans mot de passe, interventions, commentaires, journal).
+- [ ] Même fiche › « Anonymiser le compte » (sur un compte de test !) : confirmation, puis le compte apparaît « Anonymisé », désactivé ; ses interventions restent visibles.
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.

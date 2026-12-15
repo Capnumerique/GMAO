@@ -1,6 +1,7 @@
 // GMAO Promeo — API (portable : Request -> Response). Aucune dépendance à un hébergeur.
 import { query as q } from "./db.mjs";
 import bcrypt from "bcryptjs";
+import { REGISTRE_RGPD, exporterUtilisateur, anonymiserUtilisateur, purgerNotificationsAnciennes } from "./rgpd.mjs";
 import { journalAjouter, journalVerifier, nouveauSecret, chiffrer, dechiffrer, verifierTotp, verifierSecondFacteur, genererCodesSecours, uriTotp } from "./securite.mjs";
 import { SignJWT, jwtVerify } from "jose";
 import { putFile, getFile, removeFiles, purgeOrphans } from "./files.mjs";
@@ -623,6 +624,7 @@ async function construireDigest(u, appUrl) {
 }
 export async function lancerNotifications(appUrl, { hebdo = false } = {}) {
   await reporterPreventifs().catch(() => {});
+  await purgerNotificationsAnciennes().catch(() => {});
   if (!mailOk()) return { envoyes: 0, erreurs: 0, ignore: "Envoi d'e-mails non configuré" };
   const users = await q(`SELECT id, email, nom, prenom, role, perimetre FROM users WHERE actif AND notif AND email LIKE '%@%' AND role IN ('admin','responsable','technicien','pilote','formateur','prestataire')
     AND (expire_le IS NULL OR expire_le >= current_date) ORDER BY id LIMIT 250`);
@@ -1206,6 +1208,19 @@ async function handle(req, segs, url, inject) {
       return json({ ok: true, destinataire: u.email });
     }
     if (method === "POST" && b === "lancer") return json(await lancerNotifications(process.env.APP_URL || new URL(req.url).origin));
+  }
+  if (a === "rgpd" && b === "registre" && method === "GET") { need(ctx, "users"); return json(REGISTRE_RGPD); }
+  if (a === "users" && c === "rgpd" && method === "GET") {
+    need(ctx, "users"); const id = idOf(b); const d = await exporterUtilisateur(id); if (!d) fail(404, "Utilisateur introuvable");
+    await log(ctx, "rgpd_export", "users", id, "export des données personnelles (droit d'accès)");
+    return json(d);
+  }
+  if (a === "users" && c === "anonymiser" && method === "POST") {
+    need(ctx, "users"); const id = idOf(b);
+    if (id === me.id) fail(400, "Vous ne pouvez pas anonymiser votre propre compte");
+    if (!(await anonymiserUtilisateur(id))) fail(404, "Utilisateur introuvable");
+    await log(ctx, "rgpd_anonymisation", "users", id, "compte anonymisé (droit à l'effacement)");
+    return json({ ok: true });
   }
   if (a === "users") {
     const roles = manageRoles(ctx);

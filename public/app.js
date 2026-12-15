@@ -300,7 +300,7 @@ const NAV = [
   ['interventions', 'Interventions', () => true], ['preventif', 'Maintenance préventive', () => !can('iv.own') || can('pl.w')],
   ['statistiques', 'Statistiques', () => can('iv.w') || can('journal')], ['couts', 'Coûts & budgets', () => can('couts')], ['sites', 'Sites & zones', () => !can('iv.own') || can('ref.w')], ['referentiels', 'Référentiels', () => !can('iv.own') || can('ref.w'), null, true], ['etiquettes', 'Étiquettes QR', () => !can('iv.own')],
   ['validations', 'Validations', () => can('valider') || isAppPrenti(), 'Pédagogie'], ['bacs', 'Projets (bacs à sable)', () => can('sandbox')], ['scenarios', 'Scénarios', () => can('scenario')],
-  ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants')], ['journal', 'Journal', () => can('journal')],
+  ['utilisateurs', 'Utilisateurs', () => can('users') || can('apprenants') || can('staff'), 'Administration'], ['sections', 'Sections', () => can('users') || can('apprenants')], ['journal', 'Journal', () => can('journal')], ['rgpd', 'Registre RGPD', () => can('users')],
 ];
 const isAppPrenti = () => S.user && S.user.role === 'apprenant' && !S.sandbox;
 const allowed = (name) => { const n = NAV.find((x) => x[0] === name); return !!n && n[2](); };
@@ -336,6 +336,7 @@ const ICONS = {
   statistiques: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   couts: '<path d="M17 6.5A6 6 0 1 0 17 17.5M5 10h9M5 14h8"/>',
   journal: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  rgpd: '<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
   alerte: '<path d="M12 3l10 18H2zM12 10v5M12 18h.01"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
 };
@@ -344,7 +345,7 @@ const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || I
 
 /* ---------- Routeur ---------- */
 let current = 'dashboard';
-const VIEWS = { sites: vSites, site: vSite, dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, statistiques: vStats, couts: vCouts, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
+const VIEWS = { rgpd: vRgpd, sites: vSites, site: vSite, dashboard: vDashboard, equipements: vEquipements, stocks: vStocks, interventions: vInterventions, preventif: vPreventif, referentiels: vReferentiels, etiquettes: vLabels, statistiques: vStats, couts: vCouts, validations: vValidations, bacs: vSandboxes, scenarios: vScenarios, utilisateurs: vUsers, sections: vSections, journal: vJournal };
 async function render() {
   document.querySelectorAll('nav.side a').forEach((a) => { const on = a.dataset.nav === (current === 'site' || current === 'referentiels' ? 'sites' : current); a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
@@ -1158,6 +1159,7 @@ function usForm(id) {
       { k: 'expire_le', label: 'Expiration du compte', type: 'date', hint: 'Facultatif' },
       ...(id ? [{ k: 'actif', label: 'Compte actif', type: 'checkbox' }, { k: 'deverrouiller', label: 'Déverrouiller le compte', type: 'checkbox' }, { k: 'mfa_reset', label: 'Réinitialiser la double authentification (téléphone perdu)', type: 'checkbox' }] : []),
       { k: 'password', label: id ? 'Nouveau mot de passe (facultatif)' : 'Mot de passe temporaire (10 car. min.)', type: 'password', req: !id }],
+    extra: id && can('users') ? `<div class="actions" style="justify-content:flex-start;gap:.5rem;flex-wrap:wrap"><button type="button" class="btn sec sm" data-act="rgpd-export" data-id="${id}">Exporter les données (RGPD)</button><button type="button" class="btn sec sm danger" data-act="rgpd-anon" data-id="${id}">Anonymiser le compte</button></div>` : '',
     onSubmit: async (d) => { if (id) { if (!d.password) delete d.password; if (!d.deverrouiller) delete d.deverrouiller; if (!d.mfa_reset) delete d.mfa_reset; await api('users/' + id, 'PUT', d); } else await api('users', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 
@@ -1209,6 +1211,14 @@ function scForm(id) {
     onSubmit: async (d) => { if (id) await api('scenarios/' + id, 'PUT', d); else await api('scenarios', 'POST', d); closeModal(); toast('Enregistré'); render(); } });
 }
 
+async function vRgpd() {
+  const d = await api('rgpd/registre');
+  view(`<div class="pagehead"><h1>Registre des traitements (RGPD)</h1><button class="btn sec noprint" data-act="print">Imprimer / PDF</button></div>
+   ${d.a_valider ? `<div class="sbbanner" role="note"><b>Document de travail.</b> ${esc(d.note)}</div>` : ''}
+   <div class="card"><dl class="dl"><dt>Responsable de traitement</dt><dd>${esc(d.responsable)}</dd><dt>Délégué à la protection des données</dt><dd>${esc(d.dpo)}</dd><dt>Hébergement</dt><dd>${esc(d.hebergement)}</dd><dt>Sous-traitants</dt><dd>${esc(d.sous_traitants)}</dd><dt>Dernière mise à jour</dt><dd>${esc(fmtDate(d.maj))}</dd></dl></div>
+   ${d.traitements.map((t) => `<div class="card" style="margin-top:1rem"><h2>${esc(t.id)} · ${esc(t.nom)}</h2><dl class="dl"><dt>Finalité</dt><dd>${esc(t.finalite)}</dd><dt>Base légale</dt><dd>${esc(t.base_legale)}</dd><dt>Personnes concernées</dt><dd>${esc(t.personnes)}</dd><dt>Données traitées</dt><dd>${esc(t.donnees)}</dd><dt>Destinataires</dt><dd>${esc(t.destinataires)}</dd><dt>Durée de conservation</dt><dd>${esc(t.conservation)}</dd><dt>Mesures de sécurité</dt><dd>${esc(t.securite)}</dd></dl></div>`).join('')}
+   <div class="card" style="margin-top:1rem"><h2>Droits des personnes et moyens de les exercer</h2>${table([{ label: 'Droit', k: 'droit' }, { label: 'Dans l’application', k: 'moyen' }], d.droits)}</div>`);
+}
 async function vJournal() {
   const rows = await api('journal');
   view(`<div class="pagehead"><h1>Journal d’activité</h1>${can('users') ? '<button class="btn sec" data-act="jr-verif">Vérifier l’intégrité</button>' : ''}</div><p class="small">300 dernières actions. Le journal est inaltérable : chaque ligne est chaînée à la précédente par une empreinte et la base refuse toute modification ou suppression.</p><p id="jr-res" class="small" role="status"></p>${table([{ label: 'Date', h: (r) => fmtDT(r.created_at) }, { label: 'Utilisateur', k: 'utilisateur' }, { label: 'Action', k: 'action' }, { label: 'Objet', h: (r) => `${esc(r.entite)}${r.entite_id ? ' #' + r.entite_id : ''}` }, { label: 'Détail', k: 'detail' }], rows)}`);
@@ -1218,6 +1228,15 @@ async function vJournal() {
 const askDel = (what) => confirm(`Supprimer définitivement ${what} ?`);
 const A = {
   close: () => closeModal(),
+  'rgpd-export': async (d) => {
+    const data = await api('users/' + d.id + '/rgpd');
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `rgpd-utilisateur-${d.id}-${ymd(new Date())}.json`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('Export téléchargé');
+  },
+  'rgpd-anon': async (d) => {
+    if (!confirm('Anonymiser ce compte ?\n\nLe nom, l’adresse e-mail et la signature seront effacés de façon IRRÉVERSIBLE et le compte désactivé. Les interventions restent rattachées à un compte « Anonymisé ». Le journal d’activité conserve l’identité figée.')) return;
+    try { await api('users/' + d.id + '/anonymiser', 'POST'); closeModal(); toast('Compte anonymisé'); render(); } catch (err) { formErr('#ferr', err.message); }
+  },
   'mfa-setup': () => mfaSetup(),
   'mfa-done': async () => { closeModal(); toast('Double authentification activée'); await boot(); },
   mfa: async () => {

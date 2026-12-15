@@ -893,5 +893,34 @@ r = await app.fetch(new Request("https://t.local/api/cron/notifications", { meth
 process.env.RESUME_HEBDO = "0";
 ck("résumé : une seule fois par semaine (hors force)", v22_j2.resume && v22_j2.resume.envoye === false && /déjà envoyé|hors jour/.test(v22_j2.resume.raison), v22_j2.resume);
 
+// --- v23 : RGPD (registre, droit d'accès, anonymisation, purge)
+r = await call("GET", "/api/rgpd/registre", null, adm); ck("registre RGPD", r.s === 200 && r.j.traitements.length >= 6 && r.j.droits.length === 4 && r.j.traitements.every((t) => t.finalite && t.base_legale && t.donnees && t.conservation), r.j.traitements && r.j.traitements.length);
+r = await call("GET", "/api/rgpd/registre", null, v17_pilA.c); ck("registre réservé à l'administrateur", r.s === 403);
+const v23_admId = (await call("GET", "/api/auth/me", null, adm)).j.user.id;
+const v23_u = await mk(adm, "v23@t.fr", "formateur", { perimetre: "pedagogique" });
+r = await call("POST", "/api/interventions", { titre: "Demande V23", equipement_id: v18_eq }, v23_u.c); const v23_iv = r.j.id;
+await call("POST", `/api/interventions/${v23_iv}/commentaires`, { texte: "Commentaire V23" }, v23_u.c);
+await v17_tdb.query("INSERT INTO interventions_signatures (intervention_id, signataire, image, user_id) VALUES ($1,'Jean V23','data:image/png;base64,AAAA',$2)", [v23_iv, v23_u.id]);
+r = await call("GET", `/api/users/${v23_u.id}/rgpd`, null, adm); const v23_x = r.j;
+ck("export RGPD : profil sans secrets", r.s === 200 && v23_x.profil.email === "v23@t.fr" && !("password_hash" in v23_x.profil) && !("mfa_secret" in v23_x.profil), v23_x.profil);
+ck("export RGPD : interventions, commentaires, signature, journal", v23_x.interventions_demandees.some((i) => i.id === v23_iv) && v23_x.commentaires.some((c) => c.texte === "Commentaire V23") && v23_x.signatures[0].signataire === "Jean V23" && !("image" in v23_x.signatures[0]) && v23_x.journal.length >= 1, Object.keys(v23_x));
+r = await call("GET", `/api/users/${v23_u.id}/rgpd`, null, v17_pilA.c); ck("export RGPD réservé à l'administrateur", r.s === 403);
+r = await call("POST", `/api/users/${v23_admId}/anonymiser`, null, adm); ck("on ne s'anonymise pas soi-même", r.s === 400, r.j);
+r = await call("POST", `/api/users/${v23_u.id}/anonymiser`, null, v17_pilA.c); ck("anonymisation réservée à l'administrateur", r.s === 403);
+r = await call("POST", `/api/users/${v23_u.id}/anonymiser`, null, adm); ck("anonymisation", r.s === 200, r.j);
+const v23_a = (await v17_tdb.query("SELECT email, nom, prenom, actif, notif FROM users WHERE id=$1", [v23_u.id])).rows[0];
+ck("compte anonymisé et désactivé", v23_a.email === `anonyme-${v23_u.id}@anonyme.invalid` && v23_a.nom === "Anonymisé" && v23_a.prenom === "" && v23_a.actif === false && v23_a.notif === false, v23_a);
+const v23_s = (await v17_tdb.query("SELECT signataire, image FROM interventions_signatures WHERE intervention_id=$1", [v23_iv])).rows[0];
+ck("signature effacée", v23_s.signataire === "Anonymisé" && v23_s.image === "", v23_s);
+r = await call("POST", "/api/auth/login", { email: "v23@t.fr", password: "new-password-12" }); ck("connexion impossible après anonymisation", r.s === 401);
+r = await call("GET", `/api/interventions/${v23_iv}/detail`, null, adm); ck("l'intervention reste, rattachée au compte anonymisé", r.s === 200 && r.j.intervention.demandeur === "Anonymisé" && r.j.commentaires.some((c) => c.texte === "Commentaire V23"), r.j.intervention.demandeur);
+r = await call("GET", "/api/journal/verification", null, adm); ck("journal toujours intègre après anonymisation", r.j.ok === true, r.j);
+r = await call("GET", "/api/journal", null, adm); ck("export et anonymisation tracés", r.j.some((x) => x.action === "rgpd_anonymisation") && r.j.some((x) => x.action === "rgpd_export"));
+// purge du journal d'envoi
+await v17_tdb.query("INSERT INTO notifications_log (destinataire, sujet, statut, created_at) VALUES ('vieux@t.fr','Ancien V23','envoye', now() - interval '13 months'), ('recent@t.fr','Récent V23','envoye', now() - interval '2 months')");
+await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } }));
+const v23_p = (await v17_tdb.query("SELECT sujet FROM notifications_log WHERE sujet LIKE '%V23'")).rows.map((x) => x.sujet);
+ck("journal d'envoi : purge au-delà de 12 mois", v23_p.length === 1 && v23_p[0] === "Récent V23", v23_p);
+
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);
