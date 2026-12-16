@@ -38,6 +38,10 @@ Menu **Achats** (profils admin, responsable, pilote, technicien, formateur ; lec
 - **Contrats de maintenance externalisée** : fournisseur, période, périodicité, montant, **délai d'intervention garanti (SLA)** et équipements couverts. Une panne non clôturée après ce délai est signalée (fiche du contrat, tableau de bord, e-mail). Les contrats qui se terminent dans 60 jours et les garanties d'équipement sont signalés sur le tableau de bord et dans le récapitulatif e-mail, comme les demandes d'achat à valider.
 Les périmètres (bâtiment / pédagogie) s'appliquent aux demandes d'achat et aux contrats.
 
+## Demandes d'intervention et indicateurs de pilotage
+- **Traitement d'une demande** : un profil autorisé à modifier les interventions l'**accepte** (date prévue et assignation), la **refuse** avec un motif, ou **demande un complément** auquel le demandeur répond. Chaque échange est inscrit dans le suivi et le journal ; le demandeur est prévenu par e-mail s'il a activé les notifications.
+- **Statistiques** : respect du préventif (clôturé au plus tard 7 jours après la date prévue d'origine, reports compris), interventions créées et clôturées, délai moyen, valeur du stock immobilisé, ruptures, rotation annualisée, et charge à venir sur trois tranches de 30 jours (interventions planifiées et échéances des plans, heures estimées à partir des durées passées).
+
 ## Qualité : tests, couverture, intégration continue et SBOM
 - `npm test` : 660+ vérifications automatiques (API, droits, périmètres, RGPD, double authentification…) sur une base PostgreSQL embarquée (PGlite), sans Docker.
 - `npm run coverage` : mêmes tests avec mesure ; affiche le taux de lignes exécutées pour chaque fichier de `src/` (environ 94 % au 15/12/2026) et écrit `coverage/lcov.info`. Le script `scripts/couverture.mjs` isole le code de l'application : les bibliothèques embarquées dans le bundle de test fausseraient la mesure brute.

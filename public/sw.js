@@ -1,6 +1,6 @@
 // Service worker minimal : rend GMAO Promeo installable et affiche la coquille de l'application hors connexion.
 // Les données (/api) ne sont JAMAIS mises en cache : elles contiennent des informations d'accès et doivent rester à jour.
-const CACHE = "gmao-shell-v4";
+const CACHE = "gmao-shell-v5";
 const SHELL = ["/", "/index.html", "/style.css", "/fonts.css", "/app.js", "/qr.js", "/manifest.webmanifest", "/icon-192.png", "/favicon.png"];
 
 self.addEventListener("install", (e) => {

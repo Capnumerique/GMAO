@@ -101,6 +101,10 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] Utilisateurs › fiche d'un compte de test › « Exporter les données (RGPD) » : un fichier JSON se télécharge (profil sans mot de passe, interventions, commentaires, journal).
 - [ ] Même fiche › « Anonymiser le compte » (sur un compte de test !) : confirmation, puis le compte apparaît « Anonymisé », désactivé ; ses interventions restent visibles.
 
+**Demandes d'intervention et indicateurs** (comptes `utilisateur` puis `pilote`)
+- [ ] `utilisateur` signale un problème. `pilote` ouvre la demande : « Accepter et planifier » (date, personne), « Demander un complément » ou « Refuser » (motif obligatoire). Le demandeur voit la question ou le motif sur la fiche, répond, et reçoit un e-mail.
+- [ ] Statistiques : bloc « Respect du préventif, activité et stocks » et tableau « Charge à venir » sur 90 jours.
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.

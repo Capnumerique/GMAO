@@ -1,6 +1,7 @@
 // GMAO Promeo — API (portable : Request -> Response). Aucune dépendance à un hébergeur.
 import { query as q } from "./db.mjs";
 import bcrypt from "bcryptjs";
+import { indicateurs } from "./indicateurs.mjs";
 import { REGISTRE_RGPD, exporterUtilisateur, anonymiserUtilisateur, purgerNotificationsAnciennes } from "./rgpd.mjs";
 import { journalAjouter, journalVerifier, nouveauSecret, chiffrer, dechiffrer, verifierTotp, verifierSecondFacteur, genererCodesSecours, uriTotp } from "./securite.mjs";
 import { SignJWT, jwtVerify } from "jose";
@@ -1074,7 +1075,8 @@ async function handle(req, segs, url, inject) {
     const tot = sites.reduce((t, r) => ({ pannes: t.pannes + (r.pannes || 0), preventives: t.preventives + (r.preventives || 0) }), { pannes: 0, preventives: 0 });
     const mt = sites.filter((r) => r.mttr !== null && r.terminees);
     const mttr = mt.length ? Math.round((mt.reduce((x, r) => x + r.mttr * r.terminees, 0) / mt.reduce((x, r) => x + r.terminees, 0)) * 10) / 10 : null;
-    return json({ jours, site: siteId, synthese: { pannes: tot.pannes, preventives: tot.preventives, part_preventif: tot.pannes + tot.preventives ? Math.round((tot.preventives / (tot.pannes + tot.preventives)) * 100) : null, mttr, cout: total[0].cout, ...(() => { const g = agr(fiab); return { disponibilite: g.dispo, mtbf: g.mtbf, arret_h: g.arret_h }; })(), lignes_sans_prix: total[0].sans_prix }, sites, equipements: top, mensuel: mois });
+    const plus = await indicateurs({ I, P: whereOf(ctx, "plans"), S: whereOf(ctx, "stocks"), cSite, jours });
+    return json({ ...plus, jours, site: siteId, synthese: { pannes: tot.pannes, preventives: tot.preventives, part_preventif: tot.pannes + tot.preventives ? Math.round((tot.preventives / (tot.pannes + tot.preventives)) * 100) : null, mttr, cout: total[0].cout, ...(() => { const g = agr(fiab); return { disponibilite: g.dispo, mtbf: g.mtbf, arret_h: g.arret_h }; })(), lignes_sans_prix: total[0].sans_prix }, sites, equipements: top, mensuel: mois });
   }
 
   // ---------- Paramètres (taux horaire) et budgets
@@ -1618,6 +1620,51 @@ async function handle(req, segs, url, inject) {
     await log(ctx, "signature", "interventions", id, signataire);
     return json({ ok: true }, 201);
   }
+  // Traitement d'une demande (CDC 5.3) : accepter, refuser avec motif, demander un complément ; le demandeur répond.
+  if (a === "interventions" && c === "decision" && method === "POST") {
+    need(ctx, "iv.w", "iv.own", "iv.c");
+    const id = idOf(b), body = await req.json(), act = String(body.action || ""), motif = String(body.motif || "").trim().slice(0, 1000);
+    const iv = await getOne(ctx, "interventions", id);
+    if (!iv) fail(404, "Intervention introuvable");
+    if (iv.statut !== "demandee") fail(409, "Seule une demande en attente peut être traitée");
+    let note, objet;
+    if (act === "repondre") {
+      if (!has(ctx, "iv.w") && iv.demandeur_id !== me.id) fail(403, "Seul le demandeur peut répondre");
+      if (!iv.complement_demande) fail(409, "Aucun complément n'est demandé");
+      if (!motif) fail(400, "Réponse vide");
+      await q("UPDATE interventions SET complement_demande=NULL, updated_at=now() WHERE id=$1", [id]);
+      note = `Complément apporté : ${motif}`;
+    } else {
+      need(ctx, "iv.w");
+      if (act === "accepter") {
+        const date = body.date_prevue ? String(body.date_prevue) : null;
+        if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(400, "Date prévue invalide");
+        const assigne = body.assigne_id ? idOf(String(body.assigne_id)) : null;
+        if (assigne && !(await q("SELECT 1 FROM users WHERE id=$1 AND actif", [assigne])).length) fail(400, "Personne assignée introuvable");
+        await q("UPDATE interventions SET statut='planifiee', date_prevue=COALESCE($2::date, date_prevue), assigne_id=COALESCE($3::int, assigne_id), complement_demande=NULL, updated_at=now() WHERE id=$1", [id, date, assigne]);
+        note = "Demande acceptée et planifiée."; objet = "acceptée";
+      } else if (act === "refuser") {
+        if (!motif) fail(400, "Indiquez le motif du refus");
+        await q("UPDATE interventions SET statut='annulee', refus_motif=$2, complement_demande=NULL, updated_at=now() WHERE id=$1", [id, motif]);
+        note = `Demande refusée : ${motif}`; objet = "refusée";
+      } else if (act === "complement") {
+        if (!motif) fail(400, "Précisez le complément attendu");
+        await q("UPDATE interventions SET complement_demande=$2, updated_at=now() WHERE id=$1", [id, motif]);
+        note = `Complément demandé : ${motif}`; objet = "à compléter";
+      } else fail(400, "Action inconnue");
+    }
+    await q("INSERT INTO intervention_commentaires (intervention_id, user_id, texte) VALUES ($1,$2,$3)", [id, me.id, note]);
+    await log(ctx, `demande_${act}`, "interventions", id, note.slice(0, 200));
+    // prévenir le demandeur par e-mail (hors bac à sable) ; l'échec d'envoi ne bloque pas la décision
+    if (objet && !ctx.sb && iv.demandeur_id && iv.demandeur_id !== me.id && mailOk()) {
+      const d = (await q("SELECT email, nom, prenom FROM users WHERE id=$1 AND actif AND notif AND email LIKE '%@%'", [iv.demandeur_id]))[0];
+      if (d) await envoyerMail({ to: d.email, nom: `${d.prenom || ""} ${d.nom}`.trim(), sujet: `GMAO Promeo · Votre demande « ${iv.titre} » est ${objet}`,
+        html: `<p>Bonjour ${escH(d.prenom || d.nom)},</p><p>Votre demande « ${escH(iv.titre)} » est <b>${objet}</b>.</p><p>${escH(note)}</p><p><a href="${escH(process.env.APP_URL || new URL(req.url).origin)}">Ouvrir GMAO Promeo</a></p>${signatureHtml()}`,
+        text: `Bonjour ${d.prenom || d.nom},\n\nVotre demande « ${iv.titre} » est ${objet}.\n${note}\n\n${process.env.APP_URL || new URL(req.url).origin}\n\n${SIGNATURE_TXT}` }).catch(() => {});
+    }
+    return json(await getOne(ctx, "interventions", id));
+  }
+
   if (a === "interventions" && c === "commentaires" && method === "POST") {
     need(ctx, "iv.w", "iv.own", "iv.c");
     const id = idOf(b);

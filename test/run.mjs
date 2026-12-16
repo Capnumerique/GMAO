@@ -922,5 +922,43 @@ await app.fetch(new Request("https://t.local/api/cron/notifications", { method: 
 const v23_p = (await v17_tdb.query("SELECT sujet FROM notifications_log WHERE sujet LIKE '%V23'")).rows.map((x) => x.sujet);
 ck("journal d'envoi : purge au-delà de 12 mois", v23_p.length === 1 && v23_p[0] === "Récent V23", v23_p);
 
+// --- v24 : traitement des demandes d'intervention
+const v24_dem = await mk(adm, "v24dem@t.fr", "utilisateur");
+const v24_new = async (t) => (await call("POST", "/api/interventions", { titre: t, equipement_id: v18_eq }, v24_dem.c)).j.id;
+const v24_a = await v24_new("Demande A V24"), v24_b = await v24_new("Demande B V24"), v24_c = await v24_new("Demande C V24");
+const v24_dec = (id, body, cookie) => call("POST", `/api/interventions/${id}/decision`, body, cookie);
+r = await v24_dec(v24_a, { action: "accepter" }, v24_dem.c); ck("le demandeur ne peut pas accepter", r.s === 403, r.j);
+const v24_n = mails.length;
+r = await v24_dec(v24_a, { action: "accepter", date_prevue: "2027-01-05", assigne_id: v17_tecA.id }, adm);
+ck("demande acceptée : planifiée, datée, assignée", r.s === 200 && r.j.statut === "planifiee" && String(r.j.date_prevue).startsWith("2027-01-05") && r.j.assigne_id === v17_tecA.id, r.j);
+ck("demandeur prévenu par e-mail", mails.slice(v24_n).some((m) => m.body.to[0].email === "v24dem@t.fr" && /acceptée/.test(m.body.subject)), mails.slice(v24_n).map((m) => m.body.subject));
+r = await v24_dec(v24_a, { action: "refuser", motif: "x" }, adm); ck("une demande déjà traitée ne se retraite pas", r.s === 409, r.j);
+r = await v24_dec(v24_b, { action: "refuser" }, adm); ck("refus sans motif refusé", r.s === 400, r.j);
+r = await v24_dec(v24_b, { action: "refuser", motif: "Doublon de la demande A" }, adm); ck("refus avec motif", r.s === 200 && r.j.statut === "annulee" && r.j.refus_motif === "Doublon de la demande A", r.j);
+r = await v24_dec(v24_c, { action: "repondre", motif: "trop tôt" }, v24_dem.c); ck("réponse sans question refusée", r.s === 409, r.j);
+r = await v24_dec(v24_c, { action: "complement", motif: "Quel bruit exactement ?" }, adm); ck("complément demandé, demande toujours en attente", r.s === 200 && r.j.statut === "demandee" && r.j.complement_demande === "Quel bruit exactement ?", r.j);
+r = await v24_dec(v24_c, { action: "repondre", motif: "Un claquement au démarrage" }, v24_dem.c); ck("le demandeur répond", r.s === 200 && r.j.complement_demande === null, r.j);
+r = await call("GET", `/api/interventions/${v24_c}/detail`, null, adm); ck("échanges tracés dans le suivi", r.j.commentaires.length === 2 && /claquement/.test(r.j.commentaires[1].texte), r.j.commentaires);
+r = await v24_dec(v24_c, { action: "n'importe" }, adm); ck("action inconnue", r.s === 400);
+// indicateurs
+r = await call("GET", "/api/statistiques?jours=30", null, adm); const v24_s = r.j;
+ck("indicateurs présents", r.s === 200 && v24_s.respect_preventif && v24_s.activite.creees >= 3 && v24_s.stocks.articles >= 1 && v24_s.charge.length === 3, [v24_s.respect_preventif, v24_s.activite, v24_s.stocks, v24_s.charge]);
+r = await call("POST", "/api/lieux", { nom: "Site indicateurs" }, adm); const v24_site = r.j.id;
+r = await call("POST", "/api/equipements", { nom: "Machine indicateurs", domaine: "pedagogique", lieu_id: v24_site }, adm); const v24_eq = r.j.id;
+const v24_prev = async (t, prevue, clot) => { const x = (await call("POST", "/api/interventions", { titre: t, equipement_id: v24_eq, type: "preventif", statut: "planifiee" }, adm)).j.id;
+  await v17_tdb.query("UPDATE interventions SET date_prevue = current_date + $2::int, statut = CASE WHEN $3::int IS NULL THEN statut ELSE 'terminee' END, date_cloture = CASE WHEN $3::int IS NULL THEN NULL ELSE now() + ($3::int * interval '1 day') END WHERE id=$1", [x, prevue, clot]); return x; };
+await v24_prev("à l'heure", -20, -18); await v24_prev("en retard", -20, -2); await v24_prev("jamais fait", -15, null); await v24_prev("pas encore exigible", -3, null); await v24_prev("à venir", 40, null);
+r = await call("GET", `/api/statistiques?jours=30&site=${v24_site}`, null, adm);
+ck("respect du préventif : 1 tenu sur 3 exigibles", r.j.respect_preventif.prevus === 3 && r.j.respect_preventif.tenus === 1 && r.j.respect_preventif.taux === 33, r.j.respect_preventif);
+ck("charge : retards dans la première tranche, à venir dans la seconde", r.j.charge[0].planifiees === 2 && r.j.charge[1].planifiees === 1, r.j.charge);
+r = await call("POST", "/api/plans", { titre: "Plan charge V24", equipement_id: v24_eq, periodicite_jours: 30, prochaine_date: v18_d(10) }, adm);
+r = await call("GET", `/api/statistiques?jours=30&site=${v24_site}`, null, adm);
+ck("charge : échéances d'un plan mensuel réparties sur 90 jours", r.j.charge.reduce((t, x) => t + x.echeances, 0) === 3 && r.j.charge.every((x) => x.echeances === 1), r.j.charge);
+const v24_v0 = (await call("GET", "/api/statistiques?jours=30", null, adm)).j.stocks;
+r = await call("POST", "/api/stocks", { reference: "V24-1", designation: "Pièce V24", quantite: 4, prix_unitaire: 25, domaine: "pedagogique" }, adm);
+r = await call("POST", "/api/stocks", { reference: "V24-2", designation: "Rupture V24", quantite: 0, domaine: "pedagogique" }, adm);
+const v24_v1 = (await call("GET", "/api/statistiques?jours=30", null, adm)).j.stocks;
+ck("stock : valeur immobilisée et ruptures", Math.abs(v24_v1.valeur - v24_v0.valeur - 100) < 0.01 && v24_v1.ruptures - v24_v0.ruptures === 1, [v24_v0, v24_v1]);
+
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);
