@@ -48,7 +48,7 @@ export const REGISTRE_RGPD = {
       personnes: "Administrateurs, responsables, pilotes, techniciens, formateurs, prestataires ayant activé les notifications.",
       donnees: "Adresse e-mail, nom, contenu des récapitulatifs ; journal d'envoi (destinataire, objet, date, statut).",
       destinataires: "Le destinataire ; le service d'envoi d'e-mails agit comme sous-traitant.",
-      conservation: "Journal d'envoi : 12 mois, purge automatique.", securite: SECURITE },
+      conservation: "Journal d'envoi : 12 mois, purge automatique. Notifications dans l'application : 90 jours une fois lues, 12 mois au plus, purge automatique.", securite: SECURITE },
     { id: "T6", nom: "Achats, fournisseurs et contrats de maintenance",
       finalite: "Gérer les demandes d'achat, les fournisseurs, les contrats et leurs délais d'intervention.",
       base_legale: "Exécution des contrats et mission de l'organisme.",
@@ -76,15 +76,16 @@ export const REGISTRE_RGPD = {
 export async function exporterUtilisateur(id) {
   const u = (await q("SELECT id, email, nom, prenom, role, perimetre, section, actif, notif, mfa_actif, created_at, last_login, expire_le FROM users WHERE id=$1", [id]))[0];
   if (!u) return null;
-  const [dem, ass, com, sig, notif, jr] = await Promise.all([
+  const [dem, ass, com, sig, notif, jr, alertes] = await Promise.all([
     q("SELECT id, titre, statut, date_demande, lat, lon FROM interventions WHERE demandeur_id=$1 ORDER BY id", [id]),
     q("SELECT id, titre, statut, date_demande FROM interventions WHERE assigne_id=$1 ORDER BY id", [id]),
     q("SELECT intervention_id, texte, created_at FROM intervention_commentaires WHERE user_id=$1 ORDER BY id", [id]),
     q("SELECT intervention_id, signataire, created_at FROM interventions_signatures WHERE user_id=$1 ORDER BY created_at", [id]),
     q("SELECT sujet, statut, created_at FROM notifications_log WHERE user_id=$1 ORDER BY id DESC LIMIT 1000", [id]),
     q("SELECT action, entite, entite_id, detail, created_at FROM journal WHERE user_id=$1 OR acteur=$2 ORDER BY id DESC LIMIT 5000", [id, u.email]),
+    q("SELECT titre, lu, created_at FROM alertes WHERE user_id=$1 ORDER BY id DESC LIMIT 1000", [id]),
   ]);
-  return { genere_le: new Date().toISOString(), profil: u, interventions_demandees: dem, interventions_assignees: ass, commentaires: com, signatures: sig, notifications: notif, journal: jr };
+  return { genere_le: new Date().toISOString(), profil: u, interventions_demandees: dem, interventions_assignees: ass, commentaires: com, signatures: sig, notifications: notif, journal: jr, alertes };
 }
 
 /** Droit à l'effacement : efface l'identité et les éléments directement identifiants, désactive le compte. Irréversible. */
@@ -94,11 +95,13 @@ export async function anonymiserUtilisateur(id) {
       password_hash=$2, must_change_password=false, mfa_actif=false, mfa_secret=NULL, mfa_codes=NULL, mfa_pas=NULL, echecs=0, verrou_jusqua=NULL WHERE id=$1 RETURNING id`, [id, hash]);
   if (!r.length) return false;
   await q("UPDATE notifications_log SET destinataire='anonyme' WHERE user_id=$1", [id]);
+  await q("DELETE FROM alertes WHERE user_id=$1", [id]);
   await q("UPDATE interventions_signatures SET signataire='Anonymisé', image='' WHERE user_id=$1", [id]);
   return true;
 }
 
 /** Purge du journal d'envoi des e-mails au-delà de 12 mois (T5). */
 export async function purgerNotificationsAnciennes() {
+  await q("DELETE FROM alertes WHERE (lu AND created_at < now() - interval '90 days') OR created_at < now() - interval '12 months'");
   return (await q("DELETE FROM notifications_log WHERE created_at < now() - interval '12 months' RETURNING id")).length;
 }

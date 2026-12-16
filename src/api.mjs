@@ -1211,6 +1211,21 @@ async function handle(req, segs, url, inject) {
     }
     if (method === "POST" && b === "lancer") return json(await lancerNotifications(process.env.APP_URL || new URL(req.url).origin));
   }
+  // ---------- Notifications dans l'application (cloche) : chacun ne voit que les siennes
+  if (a === "alertes") {
+    if (method === "GET" && !b) {
+      const items = await q("SELECT id, type, titre, cible, cible_id, lu, created_at FROM alertes WHERE user_id=$1 ORDER BY id DESC LIMIT 30", [me.id]);
+      const n = (await q("SELECT count(*)::int AS n FROM alertes WHERE user_id=$1 AND NOT lu", [me.id]))[0].n;
+      return json({ non_lues: n, items });
+    }
+    if (method === "POST" && b === "lu") {
+      const body = await req.json();
+      if (body.id) await q("UPDATE alertes SET lu=true WHERE id=$1 AND user_id=$2", [idOf(String(body.id)), me.id]);
+      else await q("UPDATE alertes SET lu=true WHERE user_id=$1 AND NOT lu", [me.id]);
+      return json({ ok: true });
+    }
+    fail(405, "Méthode non supportée");
+  }
   if (a === "rgpd" && b === "registre" && method === "GET") { need(ctx, "users"); return json(REGISTRE_RGPD); }
   if (a === "users" && c === "rgpd" && method === "GET") {
     need(ctx, "users"); const id = idOf(b); const d = await exporterUtilisateur(id); if (!d) fail(404, "Utilisateur introuvable");

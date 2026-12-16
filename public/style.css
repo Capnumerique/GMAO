@@ -537,3 +537,8 @@ nav.side a[data-nav=equipements]{--chip:#9a6200}nav.side a[data-nav=couts]{--chi
 #da-lines .l-des{min-width:190px}
 #da-lines input:focus{outline:2px solid var(--sky);border-color:var(--brand)}
 .modal .kpis{margin:.4rem 0 1rem}
+/* v22 : notifications dans l'application */
+#cloche-n[hidden]{display:none}
+.alertes{list-style:none;margin:0 0 1rem;padding:0;max-height:55vh;overflow:auto}
+.alerte{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid #e1e8ed;padding:.6rem .2rem;cursor:pointer;color:inherit;font:inherit}
+.alerte .small{display:block;color:var(--g2)} .alerte.lue{opacity:.7}

@@ -42,6 +42,9 @@ Les périmètres (bâtiment / pédagogie) s'appliquent aux demandes d'achat et a
 - **Traitement d'une demande** : un profil autorisé à modifier les interventions l'**accepte** (date prévue et assignation), la **refuse** avec un motif, ou **demande un complément** auquel le demandeur répond. Chaque échange est inscrit dans le suivi et le journal ; le demandeur est prévenu par e-mail s'il a activé les notifications.
 - **Statistiques** : respect du préventif (clôturé au plus tard 7 jours après la date prévue d'origine, reports compris), interventions créées et clôturées, délai moyen, valeur du stock immobilisé, ruptures, rotation annualisée, et charge à venir sur trois tranches de 30 jours (interventions planifiées et échéances des plans, heures estimées à partir des durées passées).
 
+## Notifications dans l'application
+Le bouton « Notifications » de l'en-tête affiche le nombre de notifications non lues : intervention qui vous est assignée, nouvelle demande (administrateurs, responsables et pilotes du périmètre), suivi de vos demandes et interventions (décisions, commentaires, reports), demandes d'achat à valider puis leur décision. Elles sont créées par la base de données, donc tous les chemins (saisie, préventif généré, import) sont couverts. Les bacs à sable n'en produisent pas. Les notifications lues sont purgées après 90 jours, toutes après 12 mois.
+
 ## Qualité : tests, couverture, intégration continue et SBOM
 - `npm test` : 660+ vérifications automatiques (API, droits, périmètres, RGPD, double authentification…) sur une base PostgreSQL embarquée (PGlite), sans Docker.
 - `npm run coverage` : mêmes tests avec mesure ; affiche le taux de lignes exécutées pour chaque fichier de `src/` (environ 94 % au 15/12/2026) et écrit `coverage/lcov.info`. Le script `scripts/couverture.mjs` isole le code de l'application : les bibliothèques embarquées dans le bundle de test fausseraient la mesure brute.

@@ -314,10 +314,20 @@ async function shell() {
   const banner = isAppPrenti() ? `<div class="sbbanner" role="status"><b>Mode apprenti</b> — vos modifications sont envoyées au formateur : elles ne s’appliquent qu’après sa validation. <a href="#/validations">Suivre mes propositions</a></div>` : S.sandbox ? `<div class="sbbanner" role="status"><b>Bac à sable : ${esc(S.sandbox.nom)}</b> — données fictives, sans effet sur la production.${S.sandbox.consignes || S.sandbox.description ? ' <button class="btn sm sec" data-act="consignes">Consignes</button>' : ''}</div>` : '';
   $('#app').innerHTML = `<header class="topbar"><a class="brand" href="#/dashboard" title="${esc(SIGLE)}"><img src="/promeo.jpg" alt="UIMM Promeo"><div class="bt"><div class="bn"><b>GMAO</b><em>Promeo</em></div><small>${esc(SIGLE)}</small></div></a><div class="sp"></div>
     <div class="userbox">${sbSel}<button data-act="scan" class="scanbtn" aria-label="Scanner un QR code">Scanner</button><span class="who">${esc(S.user.prenom)} ${esc(S.user.nom)} · <span class="badge b-mag">${esc(L.role[S.user.role])}</span></span>
-    <button data-act="notif">Notifications</button><button data-act="mfa" title="Double authentification">Sécurité</button><button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
+    <button data-act="cloche">Notifications <span id="cloche-n" class="badge b-warn" hidden></span></button><button data-act="mfa" title="Double authentification">Sécurité</button><button data-act="pw">Mot de passe</button><button data-act="logout">Déconnexion</button></div></header>${banner}
     <div class="layout"><nav class="side" aria-label="Navigation">${nav.map(([k, l, , sep]) => `${sep ? `<div class="sep">${sep}</div>` : ''}<a href="#/${k}" data-nav="${k}">${icon(k)}<span>${esc(k === 'validations' && !can('valider') ? 'Mes propositions' : l)}</span>${k === 'validations' && S.pending ? ` <span class="badge b-warn">${S.pending}</span>` : ''}</a>`).join('')}</nav><main id="view" tabindex="-1"></main></div>
     ${can('iv.c') || can('iv.w') ? '<button class="fab" data-act="iv-new" aria-label="Signaler un problème">+ Signaler</button>' : ''}`;
+  majCloche();
 }
+/** Compteur de la cloche : rafraîchi à chaque vue et toutes les minutes tant que l'onglet est visible. */
+async function majCloche() {
+  if (!S.user) return;
+  try {
+    const r = await api('alertes'); const el = $('#cloche-n');
+    if (el) { el.textContent = r.non_lues; el.hidden = !r.non_lues; el.parentElement.setAttribute('aria-label', r.non_lues ? `Notifications : ${r.non_lues} non lue(s)` : 'Notifications'); }
+  } catch { /* hors ligne ou session expirée : sans conséquence */ }
+}
+setInterval(() => { if (!document.hidden) majCloche(); }, 60000);
 
 /* ---------- Icônes ---------- */
 const ICONS = {
@@ -349,6 +359,7 @@ const VIEWS = { rgpd: vRgpd, sites: vSites, site: vSite, dashboard: vDashboard, 
 async function render() {
   document.querySelectorAll('nav.side a').forEach((a) => { const on = a.dataset.nav === (current === 'site' || current === 'referentiels' ? 'sites' : current); a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   const focusId = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.filter : null;
+  majCloche();
   try { await VIEWS[current](); }
   catch (e) { if (e.status === 401) return boot(); view(`<div class="err" role="alert">${esc(e.message)}</div>`); }
   mapFit();
@@ -1243,6 +1254,13 @@ const A = {
     if (!confirm('Anonymiser ce compte ?\n\nLe nom, l’adresse e-mail et la signature seront effacés de façon IRRÉVERSIBLE et le compte désactivé. Les interventions restent rattachées à un compte « Anonymisé ». Le journal d’activité conserve l’identité figée.')) return;
     try { await api('users/' + d.id + '/anonymiser', 'POST'); closeModal(); toast('Compte anonymisé'); render(); } catch (err) { formErr('#ferr', err.message); }
   },
+  cloche: async () => {
+    const r = await api('alertes');
+    openModal(`${head('Notifications')}${r.items.length ? `<ul class="alertes">${r.items.map((x) => `<li><button type="button" class="alerte ${x.lu ? 'lue' : ''}" data-act="alerte-open" data-id="${x.id}" data-cible="${x.cible}" data-cid="${x.cible_id}">${x.lu ? '' : '<span class="badge b-warn">Nouveau</span> '}${esc(x.titre)}<span class="small">${fmtDT(x.created_at)}</span></button></li>`).join('')}</ul>` : '<p>Aucune notification.</p>'}
+      <div class="actions"><button type="button" class="btn sec" data-act="notif">Réglages e-mail</button>${r.non_lues ? '<button type="button" class="btn" data-act="alerte-lues">Tout marquer comme lu</button>' : ''}</div>`);
+  },
+  'alerte-open': async (d) => { await api('alertes/lu', 'POST', { id: d.id }); closeModal(); majCloche(); await (d.cible === 'achat' ? daOpen(d.cid) : ivOpen(d.cid)); },
+  'alerte-lues': async () => { await api('alertes/lu', 'POST', {}); closeModal(); majCloche(); toast('Notifications marquées comme lues'); },
   'mfa-setup': () => mfaSetup(),
   'mfa-done': async () => { closeModal(); toast('Double authentification activée'); await boot(); },
   mfa: async () => {

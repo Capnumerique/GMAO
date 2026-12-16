@@ -105,6 +105,10 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] `utilisateur` signale un problème. `pilote` ouvre la demande : « Accepter et planifier » (date, personne), « Demander un complément » ou « Refuser » (motif obligatoire). Le demandeur voit la question ou le motif sur la fiche, répond, et reçoit un e-mail.
 - [ ] Statistiques : bloc « Respect du préventif, activité et stocks » et tableau « Charge à venir » sur 90 jours.
 
+**Notifications dans l'application** (deux navigateurs : `utilisateur` et `pilote`)
+- [ ] L'utilisateur signale un problème : le bouton « Notifications » du pilote affiche un compteur (au plus tard après 1 minute ou au changement de page). Cliquer la ligne ouvre la demande et la marque lue.
+- [ ] Le pilote accepte et assigne : le technicien et le demandeur sont prévenus. « Tout marquer comme lu » remet le compteur à zéro. « Réglages e-mail » ouvre la préférence d'envoi.
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.

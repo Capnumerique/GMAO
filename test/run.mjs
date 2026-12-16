@@ -960,5 +960,38 @@ r = await call("POST", "/api/stocks", { reference: "V24-2", designation: "Ruptur
 const v24_v1 = (await call("GET", "/api/statistiques?jours=30", null, adm)).j.stocks;
 ck("stock : valeur immobilisée et ruptures", Math.abs(v24_v1.valeur - v24_v0.valeur - 100) < 0.01 && v24_v1.ruptures - v24_v0.ruptures === 1, [v24_v0, v24_v1]);
 
+// --- v25 : notifications dans l'application
+const v25_dem = await mk(adm, "v25dem@t.fr", "utilisateur"), v25_pil = await mk(adm, "v25pil@t.fr", "pilote"), v25_tec = await mk(adm, "v25tec@t.fr", "technicien");
+const v25_bat = await mk(adm, "v25bat@t.fr", "pilote", { perimetre: "batiment" });
+const v25_get = async (u) => (await call("GET", "/api/alertes", null, u.c)).j;
+r = await call("POST", "/api/interventions", { titre: "Alerte V25", equipement_id: v18_eq }, v25_dem.c); const v25_iv = r.j.id; ck("demande créée", r.s === 201, r.j);
+ck("nouvelle demande : le pilote est prévenu", (await v25_get(v25_pil)).items.some((x) => x.type === "demande" && x.cible_id === v25_iv));
+ck("nouvelle demande : hors périmètre non prévenu", !(await v25_get(v25_bat)).items.some((x) => x.cible_id === v25_iv));
+ck("nouvelle demande : le demandeur ne se prévient pas lui-même", !(await v25_get(v25_dem)).items.some((x) => x.cible_id === v25_iv));
+r = await call("POST", `/api/interventions/${v25_iv}/decision`, { action: "accepter", assigne_id: v25_tec.id }, v25_pil.c); ck("acceptation", r.s === 200, r.j);
+let v25_t = await v25_get(v25_tec), v25_d = await v25_get(v25_dem);
+ck("affectation : le technicien est prévenu", v25_t.items.some((x) => x.type === "affectation" && x.cible_id === v25_iv) && v25_t.non_lues >= 1, v25_t.items.slice(0, 3));
+ck("décision : le demandeur est prévenu", v25_d.items.some((x) => x.type === "suivi" && /acceptée/.test(x.titre)), v25_d.items.slice(0, 3));
+ck("l'auteur du commentaire n'est pas prévenu", !(await v25_get(v25_pil)).items.some((x) => x.type === "suivi" && x.cible_id === v25_iv));
+r = await call("POST", "/api/alertes/lu", { id: v25_t.items[0].id }, v25_dem.c); ck("marquer lu", r.s === 200);
+ck("on ne peut marquer que ses propres notifications", (await v25_get(v25_tec)).items[0].lu === false);
+await call("POST", "/api/alertes/lu", {}, v25_tec.c); ck("tout marquer comme lu", (await v25_get(v25_tec)).non_lues === 0);
+r = await call("GET", "/api/alertes"); ck("notifications réservées aux connectés", r.s === 401);
+// demande d'achat
+r = await call("POST", "/api/achats", { domaine: "batiment", objet: "Achat V25", lignes: [{ designation: "Vis", quantite: 1 }] }, v25_tec.c);
+const v25_da = r.j.id;
+if (v25_da) { await v17_tdb.query("UPDATE demandes_achat SET statut='a_valider' WHERE id=$1", [v25_da]);
+  ck("achat à valider : le pilote est prévenu", (await v25_get(v25_pil)).items.some((x) => x.cible === "achat" && x.cible_id === v25_da));
+  await v17_tdb.query("UPDATE demandes_achat SET statut='validee' WHERE id=$1", [v25_da]);
+  ck("achat validé : le demandeur est prévenu", (await v25_get(v25_tec)).items.some((x) => x.cible === "achat" && /validée/.test(x.titre)));
+} else ck("demande d'achat créée", false, r.j);
+r = await call("GET", `/api/users/${v25_tec.id}/rgpd`, null, adm); ck("export RGPD : notifications comprises", r.j.alertes.length >= 1);
+await call("POST", `/api/users/${v25_tec.id}/anonymiser`, null, adm);
+ck("anonymisation : notifications effacées", (await v17_tdb.query("SELECT count(*)::int AS n FROM alertes WHERE user_id=$1", [v25_tec.id])).rows[0].n === 0);
+await v17_tdb.query("INSERT INTO alertes (user_id, type, titre, cible, cible_id, lu, created_at) VALUES ($1,'suivi','vieille lue V25','intervention',1,true, now() - interval '100 days'), ($1,'suivi','vieille non lue V25','intervention',1,false, now() - interval '100 days')", [v25_pil.id]);
+await app.fetch(new Request("https://t.local/api/cron/notifications", { method: "POST", headers: { "x-cron-token": "c".repeat(40) } }));
+const v25_p = (await v17_tdb.query("SELECT titre FROM alertes WHERE titre LIKE '%V25' AND titre LIKE 'vieille%'")).rows.map((x) => x.titre);
+ck("purge : lues de plus de 90 jours supprimées, non lues gardées", v25_p.length === 1 && v25_p[0] === "vieille non lue V25", v25_p);
+
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);
