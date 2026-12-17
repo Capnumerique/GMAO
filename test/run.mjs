@@ -993,5 +993,40 @@ await app.fetch(new Request("https://t.local/api/cron/notifications", { method: 
 const v25_p = (await v17_tdb.query("SELECT titre FROM alertes WHERE titre LIKE '%V25' AND titre LIKE 'vieille%'")).rows.map((x) => x.titre);
 ck("purge : lues de plus de 90 jours supprimées, non lues gardées", v25_p.length === 1 && v25_p[0] === "vieille non lue V25", v25_p);
 
+// --- v26 : arborescence multi-niveaux (lieux et équipements)
+const v26_mk = async (nom, parent_id) => (await call("POST", "/api/lieux", { nom, ...(parent_id ? { parent_id } : {}) }, adm)).j;
+const v26_site = await v26_mk("Site V26"), v26_bat = await v26_mk("Bâtiment A", v26_site.id), v26_etg = await v26_mk("Étage 1", v26_bat.id), v26_zone = await v26_mk("Zone Nord", v26_etg.id);
+ck("lieux : racine, niveau et chemin calculés", v26_zone.racine_id === v26_site.id && v26_zone.niveau === 3 && v26_zone.chemin === "Site V26 › Bâtiment A › Étage 1 › Zone Nord" && v26_site.racine_id === null && v26_site.niveau === 0, v26_zone);
+r = await call("PUT", `/api/lieux/${v26_etg.id}`, { parent_id: v26_zone.id }, adm); ck("une boucle est refusée", r.s === 400 && /sous-lieux/.test(r.j.error), r.j);
+r = await call("PUT", `/api/lieux/${v26_site.id}`, { parent_id: v26_site.id }, adm); ck("un lieu n'est pas son propre parent", r.s === 400, r.j);
+let v26_n = v26_zone; for (const nom of ["N4", "N5"]) v26_n = await v26_mk(nom, v26_n.id);
+r = await call("POST", "/api/lieux", { nom: "N6", parent_id: v26_n.id }, adm); ck("profondeur limitée à 6 niveaux", r.s === 400 && /6 niveaux/.test(r.j.error), r.j);
+r = await call("DELETE", `/api/lieux/${v26_bat.id}`, null, adm); ck("on ne supprime pas un lieu qui contient des sous-lieux", r.s === 409, r.j);
+r = await call("POST", "/api/equipements", { nom: "Machine V26", domaine: "pedagogique", lieu_id: v26_zone.id }, adm); const v26_m = r.j;
+ck("équipement : libellé = chemin complet, site = racine", v26_m.lieu === v26_zone.chemin && v26_m.site === "Site V26", [v26_m.lieu, v26_m.site]);
+r = await call("GET", `/api/equipements?site=${v26_site.id}`, null, adm); ck("filtre par site : descendants à tous les niveaux", r.j.some((x) => x.id === v26_m.id), r.j.length);
+r = await call("GET", "/api/sites/synthese", null, adm); const v26_s = r.j.sites.find((x) => x.id === v26_site.id);
+ck("synthèse du site : équipement compté, sous-lieux listés avec leur niveau", v26_s.equipements === 1 && v26_s.espaces.length === 5 && v26_s.espaces.some((x) => x.nom === "Bâtiment A › Étage 1 › Zone Nord" && x.niveau === 3 && x.equipements === 1), v26_s.espaces);
+r = await call("PUT", `/api/lieux/${v26_bat.id}`, { nom: "Bâtiment B" }, adm);
+r = await call("GET", `/api/equipements/${v26_m.id}`, null, adm); ck("renommer un lieu met à jour les chemins", r.j.lieu === "Site V26 › Bâtiment B › Étage 1 › Zone Nord", r.j.lieu);
+const v26_site2 = await v26_mk("Autre site V26");
+await call("PUT", `/api/lieux/${v26_bat.id}`, { parent_id: v26_site2.id }, adm);
+r = await call("GET", `/api/equipements/${v26_m.id}`, null, adm); ck("déplacer un bâtiment déplace ses équipements", r.j.site === "Autre site V26" && r.j.lieu.startsWith("Autre site V26 › Bâtiment B"), [r.j.site, r.j.lieu]);
+// équipement > sous-ensemble > composant
+r = await call("POST", "/api/equipements", { nom: "Broche V26", domaine: "pedagogique", parent_id: v26_m.id }, adm); const v26_se = r.j;
+r = await call("POST", "/api/equipements", { nom: "Roulement V26", domaine: "pedagogique", parent_id: v26_se.id }, adm); const v26_co = r.j;
+ck("sous-ensemble et composant créés", v26_se.parent_id === v26_m.id && v26_co.parent_id === v26_se.id && v26_se.parent.includes("Machine V26"), [v26_se.parent, v26_co.parent]);
+r = await call("GET", `/api/equipements/${v26_co.id}/fiche`, null, adm); ck("fiche : lignée du composant", r.j.ancetres.map((x) => x.nom).join(">") === "Machine V26>Broche V26", r.j.ancetres);
+r = await call("GET", `/api/equipements/${v26_m.id}/fiche`, null, adm); ck("fiche : sous-ensembles listés", r.j.sous_ensembles.length === 1 && r.j.sous_ensembles[0].nb_sous === 1, r.j.sous_ensembles);
+r = await call("PUT", `/api/equipements/${v26_m.id}`, { parent_id: v26_co.id }, adm); ck("boucle d'équipements refusée", r.s === 400 && /sous-ensembles/.test(r.j.error), r.j);
+r = await call("DELETE", `/api/equipements/${v26_m.id}`, null, adm); ck("on ne supprime pas un équipement qui a des sous-ensembles", r.s === 409, r.j);
+r = await call("POST", "/api/equipements", { nom: "Orphelin V26", domaine: "pedagogique", parent_id: 999999 }, adm); ck("parent inexistant refusé", r.s === 400, r.j);
+r = await call("GET", `/api/equipements?parent_id=${v26_m.id}`, null, adm); ck("liste filtrée par parent", r.j.length === 1 && r.j[0].id === v26_se.id, r.j.length);
+// clonage dans un bac à sable : la hiérarchie est conservée
+r = await call("POST", "/api/sandboxes", { nom: "Bac V26", cloner: true }, adm); const v26_bac = r.j.id;
+r = await call("GET", "/api/equipements?q=V26", null, adm, v26_bac);
+const v26_cl = r.j.find((x) => x.nom === "Roulement V26"), v26_clp = r.j.find((x) => x.nom === "Broche V26");
+ck("bac à sable : sous-ensembles clonés avec leur parent", v26_cl && v26_clp && v26_cl.parent_id === v26_clp.id, r.j.map((x) => [x.nom, x.parent_id]));
+
 console.log(`pass=${pass} fail=${failn}`);
 process.exit(failn ? 1 : 0);

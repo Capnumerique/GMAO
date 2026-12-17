@@ -45,6 +45,11 @@ Les périmètres (bâtiment / pédagogie) s'appliquent aux demandes d'achat et a
 ## Notifications dans l'application
 Le bouton « Notifications » de l'en-tête affiche le nombre de notifications non lues : intervention qui vous est assignée, nouvelle demande (administrateurs, responsables et pilotes du périmètre), suivi de vos demandes et interventions (décisions, commentaires, reports), demandes d'achat à valider puis leur décision. Elles sont créées par la base de données, donc tous les chemins (saisie, préventif généré, import) sont couverts. Les bacs à sable n'en produisent pas. Les notifications lues sont purgées après 90 jours, toutes après 12 mois.
 
+## Arborescence multi-niveaux
+- **Lieux** : site › bâtiment › étage › zone… jusqu'à 6 niveaux (Lieux, zones & catégories › « Rattaché à »). La racine, le niveau et le chemin complet sont calculés par la base ; renommer ou déplacer un lieu met tout à jour, y compris les équipements, la page du site, les statistiques et les filtres par site. Les boucles et les arbres trop profonds sont refusés.
+- **Équipements** : équipement › sous-ensemble › composant, jusqu'à 5 niveaux (champ « Fait partie de »). La fiche affiche la lignée et la liste des sous-ensembles ; un équipement qui a des sous-ensembles ne peut pas être supprimé tant qu'ils existent. Le clonage d'un bac à sable conserve la hiérarchie.
+- **Limites connues** : l'import CSV crée toujours deux niveaux (site, espace) ; les interventions et plans d'un sous-ensemble restent propres à ce sous-ensemble (ils ne remontent pas sur la machine mère).
+
 ## Qualité : tests, couverture, intégration continue et SBOM
 - `npm test` : 660+ vérifications automatiques (API, droits, périmètres, RGPD, double authentification…) sur une base PostgreSQL embarquée (PGlite), sans Docker.
 - `npm run coverage` : mêmes tests avec mesure ; affiche le taux de lignes exécutées pour chaque fichier de `src/` (environ 94 % au 15/12/2026) et écrit `coverage/lcov.info`. Le script `scripts/couverture.mjs` isole le code de l'application : les bibliothèques embarquées dans le bundle de test fausseraient la mesure brute.

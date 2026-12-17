@@ -222,7 +222,9 @@ async function loadRefs() {
 const dom = (d) => (d === 'batiment' ? 'Bât' : 'Péda');
 const catOpts = () => S.cats.map((c) => [c.id, `${dom(c.domaine)} · ${c.nom}`]);
 const sites = () => S.lieux.filter((l) => !l.parent_id);
-const espaces = (siteId) => S.lieux.filter((l) => String(l.parent_id) === String(siteId));
+const espaces = (siteId) => S.lieux.filter((l) => String(l.racine_id) === String(siteId)).sort((a, b) => String(a.chemin).localeCompare(String(b.chemin), 'fr'));
+/** Libellé d'un lieu sans le nom de son site (« Bâtiment A › Étage 1 »). */
+const sousChemin = (l) => String(l.chemin || l.nom).split(' › ').slice(1).join(' › ') || l.nom;
 const siteOpts = () => sites().map((l) => [l.id, l.nom]);
 const userOpts = () => S.dir.map((u) => [u.id, u.nom]);
 const eqOpts = async () => (await api('equipements')).map((e) => [e.id, `${e.code} · ${e.nom}`]);
@@ -505,7 +507,8 @@ function eqFields() {
     { k: 'nom', label: 'Nom', req: true }, { k: 'code', label: 'Code', hint: 'Laisser vide pour une génération automatique (PED-… / BAT-…)' },
     { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) },
     { k: 'categorie_id', label: 'Catégorie', type: 'select', options: catOpts() }, { k: 'site_id', label: 'Site', type: 'select', req: true, options: [...siteOpts(), ['__new', '➕ Autre site (saisir)…']] }, { k: 'site_nouveau', label: 'Nom du nouveau site' },
-    { k: 'lieu_id', label: 'Espace (atelier, plateforme…)', type: 'select', options: [] }, { k: 'espace_nouveau', label: 'Nom du nouvel espace', hint: 'Saisir un nom pour créer l’espace dans ce site' },
+    { k: 'lieu_id', label: 'Lieu (bâtiment, étage, atelier…)', type: 'select', options: [] }, { k: 'espace_nouveau', label: 'Nom du nouveau lieu', hint: 'Saisir un nom pour créer ce lieu à l’intérieur du lieu choisi ci-dessus (ou directement dans le site)' },
+    { k: 'parent_id', label: 'Fait partie de (équipement parent)', type: 'select', options: [], hint: 'Pour un sous-ensemble ou un composant : choisir l’équipement qui le contient' },
     { k: 'statut', label: 'Statut', type: 'select', req: true, def: 'en_service', options: entries(L.statutEq) },
     { k: 'criticite', label: 'Criticité', type: 'select', req: true, def: 'normale', options: entries(L.criticite) },
     { k: 'marque', label: 'Marque' }, { k: 'modele', label: 'Modèle' }, { k: 'numero_serie', label: 'N° de série' },
@@ -582,12 +585,13 @@ async function eqOpen(id) {
   openModal(`${head(`${esc(e.code)} · ${esc(e.nom)}`)}
    ${can('iv.c') || can('iv.w') ? `<div class="qbar">${can('iv.c') || can('iv.w') ? `<button class="btn big" data-act="iv-new" data-eq="${e.id}">⚠ Signaler un problème</button>` : ''}${ouv.map((r) => `<button class="btn big sec" data-act="iv-open" data-id="${r.id}">#${r.id} · ${esc(r.titre)} <small>(${esc(L.statutIn[r.statut])})</small></button>`).join('')}</div>` : ''}
    <div>${badge('domaine', e.domaine)} ${badge('statutEq', e.statut)} ${badge('criticite', e.criticite)} ${e.sous_garantie ? '<span class="badge b-ok">Sous garantie</span>' : ''}</div>
-   <dl class="dl"><dt>Catégorie</dt><dd>${esc(e.categorie || '—')}</dd><dt>Lieu</dt><dd>${esc(e.lieu || '—')}</dd><dt>Marque / modèle</dt><dd>${esc([e.marque, e.modele].filter(Boolean).join(' ') || '—')}</dd>
+   <dl class="dl"><dt>Catégorie</dt><dd>${esc(e.categorie || '—')}</dd><dt>Lieu</dt><dd>${esc(e.lieu || '—')}</dd>${d.ancetres.length ? `<dt>Fait partie de</dt><dd>${d.ancetres.map((a) => `<a href="#/e/${encodeURIComponent(a.code)}">${esc(a.code)} · ${esc(a.nom)}</a>`).join(' › ')}</dd>` : ''}<dt>Marque / modèle</dt><dd>${esc([e.marque, e.modele].filter(Boolean).join(' ') || '—')}</dd>
    <dt>N° de série</dt><dd>${esc(e.numero_serie || '—')}</dd><dt>Mise en service</dt><dd>${fmtDate(e.date_mise_service)}</dd><dt>Responsable</dt><dd>${esc(e.responsable || '—')}</dd><dt>Section</dt><dd>${esc(e.section || '—')}</dd>
    <dt>Achat</dt><dd>${e.prix_achat ? eur(e.prix_achat) + ' HT' : '—'}${e.date_achat ? ' · ' + fmtDate(e.date_achat) : ''}${e.fournisseur ? ' · ' + esc(e.fournisseur) : ''}</dd><dt>Garantie</dt><dd>${e.fin_garantie ? 'jusqu’au ' + fmtDate(e.fin_garantie) : '—'}</dd><dt>Contrat de maintenance</dt><dd>${esc([e.contrat, e.contrat_maintenance].filter(Boolean).join(' · ') || '—')}</dd><dt>Position GPS</dt><dd>${geoLink(e.lat, e.lon)}</dd><dt>Notes</dt><dd>${esc(e.notes || '—')}</dd></dl>
    <div class="qrbox" title="QR code de l'équipement">${qrSvg(e.code)}<span class="small">${esc(e.code)}</span></div>
    <div class="actions" style="justify-content:flex-start;margin:0 0 1rem"><button class="btn sec noprint" data-act="print">Imprimer / PDF</button>${can('eq.w') ? `<button class="btn sec" data-act="eq-edit" data-id="${e.id}">Modifier</button>` : ''}${can('pl.w') ? `<button class="btn sec" data-act="pl-new" data-eq="${e.id}">+ Plan préventif</button>` : ''}
    ${can('del') ? `<button class="btn dng" data-act="eq-del" data-id="${e.id}">Supprimer</button>` : ''}</div>
+   ${d.sous_ensembles.length ? `<h3>Sous-ensembles et composants (${d.sous_ensembles.length})</h3>${table([{ label: 'Équipement', h: (r) => `<b>${esc(r.code)}</b> ${esc(r.nom)}${r.nb_sous ? ` <span class="small">(${r.nb_sous} sous-ensemble(s))</span>` : ''}` }, { label: 'Statut', h: (r) => badge('statutEq', r.statut) }], d.sous_ensembles, (r) => `data-act="eq-open" data-id="${r.id}"`)}` : ''}
    <h3>Compteurs${can('eq.w') ? ` <button class="btn sec sm noprint" data-act="cpt-new" data-eq="${e.id}">+ Compteur</button>` : ''}</h3>${cptTable(d.compteurs || [], e.id)}
    <h3 style="margin-top:1rem">Plans préventifs</h3>${table([{ label: 'Plan', h: (r) => `${esc(r.titre)}${r.reglementaire ? ' <span class="badge b-warn">Réglementaire</span>' : ''}` }, { label: 'Périodicité', h: planPer }, { label: 'Prochaine', h: planEch }, { label: 'Actif', h: (r) => (r.actif ? 'Oui' : 'Non') }], d.plans)}
    <h3 style="margin-top:1rem">Historique des interventions</h3>${table([{ label: '#', k: 'id' }, { label: 'Date', h: (r) => fmtDate(r.date_demande) }, { label: 'Titre', k: 'titre' }, { label: 'Type', h: (r) => esc(L.type[r.type]) }, { label: 'Statut', h: (r) => badge('statutIn', r.statut) }], d.interventions, (r) => `data-act="iv-open" data-id="${r.id}"`)}
@@ -647,7 +651,8 @@ async function eqForm(id) {
   S.secOpts = (await api('sections').catch(() => [])).map((x) => [x.id, x.nom]);
   await loadFrn(); S.frnOpts = withCurrent(S.frnOpts, cur.fournisseur_id, cur.fournisseur); S.ctrOpts = withCurrent(S.ctrOpts, cur.contrat_id, cur.contrat);
   const lieu = S.lieux.find((l) => l.id === cur.lieu_id);
-  const values = { ...cur, site_id: lieu ? (lieu.parent_id || lieu.id) : '', lieu_id: lieu && lieu.parent_id ? lieu.id : '' };
+  const values = { ...cur, site_id: lieu ? (lieu.racine_id || lieu.id) : '', lieu_id: lieu && lieu.parent_id ? lieu.id : '' };
+  const parents = (await eqOpts()).filter(([v]) => String(v) !== String(id));
   formModal({ title: id ? 'Modifier l’équipement' : 'Nouvel équipement', fields: eqFields(), values, extra: `<div class="geo"><div class="small">Vous êtes devant l’équipement ? Remplissez latitude et longitude avec votre position actuelle (le navigateur vous demandera l’autorisation).</div><div class="actions" style="justify-content:flex-start;margin:.35rem 0 0"><button type="button" class="btn sec sm" data-act="geo-get">Utiliser ma position</button><span id="geo-st" class="small" role="status"></span></div></div>`,
     onSubmit: async (d) => {
       let site = d.site_id;
@@ -656,7 +661,7 @@ async function eqForm(id) {
         site = (await api('lieux', 'POST', { nom: d.site_nouveau.trim() })).id;
       }
       let lieuId = d.lieu_id;
-      if (d.espace_nouveau.trim()) lieuId = (await api('lieux', 'POST', { nom: d.espace_nouveau.trim(), parent_id: site })).id;
+      if (d.espace_nouveau.trim()) lieuId = (await api('lieux', 'POST', { nom: d.espace_nouveau.trim(), parent_id: lieuId || site })).id;
       else if (!lieuId) lieuId = site;
       const body = { ...d, lieu_id: lieuId }; delete body.site_id; delete body.site_nouveau; delete body.espace_nouveau;
       if (!body.fournisseur_id && !cur.fournisseur_id) delete body.fournisseur_id; // liste sans choix : on garde un éventuel texte historique
@@ -669,11 +674,12 @@ async function eqForm(id) {
     newSite.classList.toggle('hidden', !isNew);
     const list = isNew ? [] : espaces(siteEl.value);
     const keep = espEl.value;
-    espEl.innerHTML = `<option value="">— (directement dans le site)</option>${list.map((l) => `<option value="${l.id}">${esc(l.nom)}</option>`).join('')}`;
+    espEl.innerHTML = `<option value="">— (directement dans le site)</option>${list.map((l) => `<option value="${l.id}">${esc(sousChemin(l))}</option>`).join('')}`;
     if (list.some((l) => String(l.id) === String(keep))) espEl.value = keep;
   };
   siteEl.addEventListener('change', refresh);
   const keepEsp = values.lieu_id; refresh(); if (keepEsp) espEl.value = String(keepEsp);
+  const parEl = $('#f_parent_id'); parEl.innerHTML = `<option value="">— (équipement de premier niveau)</option>${parents.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}`; if (cur.parent_id) parEl.value = String(cur.parent_id);
 }
 
 /* ---------- Stocks ---------- */
@@ -1041,7 +1047,7 @@ async function vSite() {
 /* ---------- Référentiels ---------- */
 async function vReferentiels() {
   await loadRefs(); S.zonesAll = await api('zones').catch(() => []);
-  const lc = [{ label: 'Site / espace', h: (r) => (r.parent_id ? `<span class="small">${esc(r.parent)} ›</span> ${esc(r.nom)}` : `<b>${esc(r.nom)}</b> <span class="badge b-mag">Site</span>`) }, { label: 'Notes', k: 'notes' },
+  const lc = [{ label: 'Site › bâtiment › étage…', h: (r) => (r.parent_id ? `<span style="padding-left:${(r.niveau - 1) * 1.2}rem" class="small">${'└ '.repeat(1)}</span>${esc(r.nom)} <span class="small">(niveau ${r.niveau + 1})</span>` : `<b>${esc(r.nom)}</b> <span class="badge b-mag">Site</span>`) }, { label: 'Notes', k: 'notes' },
     ...(can('ref.w') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="ref-edit" data-t="lieux" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="lieux" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
   const cc = [{ label: 'Catégorie', k: 'nom' }, { label: 'Domaine', h: (r) => badge('domaine', r.domaine) },
     ...(can('ref.w') ? [{ label: '', h: (r) => `<button class="btn sec sm" data-act="ref-edit" data-t="categories" data-id="${r.id}">Modifier</button>${can('del') ? ` <button class="btn dng sm" data-act="ref-del" data-t="categories" data-id="${r.id}">Suppr.</button>` : ''}` }] : [])];
@@ -1055,9 +1061,9 @@ async function vReferentiels() {
 function refForm(t, id, preset = {}) {
   const cur = id ? (t === 'lieux' ? S.lieux : t === 'zones' ? S.zonesAll : S.cats).find((x) => x.id === Number(id)) || {} : {};
   const fields = t === 'zones'
-    ? [{ k: 'nom', label: 'Nom (ex. Magasin maintenance Beauvais)', req: true, full: true }, { k: 'lieu_id', label: 'Rattachée à un site / espace', type: 'select', options: S.lieux.map((l) => [l.id, l.parent_id ? `${l.parent} › ${l.nom}` : l.nom]), full: true }, { k: 'description', label: 'Description', type: 'textarea', full: true }]
+    ? [{ k: 'nom', label: 'Nom (ex. Magasin maintenance Beauvais)', req: true, full: true }, { k: 'lieu_id', label: 'Rattachée à un site / espace', type: 'select', options: S.lieux.map((l) => [l.id, l.chemin || l.nom]), full: true }, { k: 'description', label: 'Description', type: 'textarea', full: true }]
     : t === 'lieux'
-    ? [{ k: 'nom', label: 'Nom', req: true }, { k: 'parent_id', label: 'Site de rattachement', type: 'select', options: siteOpts().filter(([v]) => String(v) !== String(id)), hint: 'Vide = c’est un site (Beauvais, Amiens…). Renseigné = c’est un espace de ce site.' },
+    ? [{ k: 'nom', label: 'Nom', req: true }, { k: 'parent_id', label: 'Rattaché à', type: 'select', options: S.lieux.filter((l) => String(l.id) !== String(id) && !(cur.chemin && String(l.chemin).startsWith(cur.chemin + ' › '))).map((l) => [l.id, l.chemin || l.nom]), hint: 'Vide = c’est un site (Beauvais, Amiens…). Sinon : le site, bâtiment ou étage qui le contient (6 niveaux au plus).' },
       { k: 'lat', label: 'Latitude (sites seulement, ex. 49.429)', type: 'number' }, { k: 'lon', label: 'Longitude (sites seulement, ex. 2.081)', type: 'number', hint: 'Sert à placer le site sur la carte 3D. Coordonnées lisibles sur un plan en ligne (clic droit sur le lieu).' },
       { k: 'notes', label: 'Notes', type: 'textarea', full: true }]
     : [{ k: 'nom', label: 'Nom', req: true }, { k: 'domaine', label: 'Domaine', type: 'select', req: true, def: 'pedagogique', options: entries(L.domaine) }];

@@ -109,6 +109,11 @@ Cocher au fur et à mesure ; noter toute anomalie (écran, compte utilisé, éta
 - [ ] L'utilisateur signale un problème : le bouton « Notifications » du pilote affiche un compteur (au plus tard après 1 minute ou au changement de page). Cliquer la ligne ouvre la demande et la marque lue.
 - [ ] Le pilote accepte et assigne : le technicien et le demandeur sont prévenus. « Tout marquer comme lu » remet le compteur à zéro. « Réglages e-mail » ouvre la préférence d'envoi.
 
+**Arborescence** (compte `admin`)
+- [ ] Lieux, zones & catégories : créer Bâtiment B › Étage 2 › Salle 204 sous un site (liste indentée). Tenter de placer un bâtiment dans l'un de ses propres étages : refus avec message.
+- [ ] Nouvel équipement dans « Salle 204 » : le libellé affiche le chemin complet. Créer un sous-ensemble (« Fait partie de ») puis un composant : la fiche du composant affiche sa lignée, celle de la machine liste ses sous-ensembles.
+- [ ] Déplacer le bâtiment vers un autre site : ses équipements suivent (filtre par site, page du site, statistiques).
+
 **E-mails** : profil admin › Notifications › envoyer un test, puis lire le message dans Mailpit (le récapitulatif réel part à 7 h 30 les jours ouvrés).
 
 **Accessibilité** (procédure complète : `docs/ACCESSIBILITE.md` § 3) : tout faire au clavier seul, zoom 200 %, et un passage Lighthouse / axe sur les vues remplies.

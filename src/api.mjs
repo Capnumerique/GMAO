@@ -64,11 +64,11 @@ const BIENTOT = `COALESCE(p.prochaine_date <= current_date + 14 OR (p.compteur_i
 const RES = {
   equipements: {
     table: "equipements", alias: "e", key: "eq", sb: true,
-    select: `SELECT e.*, (SELECT nom FROM sections WHERE id=e.section_id) AS section, (SELECT titre FROM contrats WHERE id=e.contrat_id) AS contrat, (e.fin_garantie IS NOT NULL AND e.fin_garantie >= current_date) AS sous_garantie, c.nom AS categorie, COALESCE(pl.nom || ' › ' || l.nom, l.nom) AS lieu, COALESCE(pl.nom, l.nom) AS site, ${NAME("u")} AS responsable`,
-    from: `FROM equipements e LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id LEFT JOIN users u ON u.id=e.responsable_id`,
-    fields: { code: "text", nom: "text", domaine: "text", categorie_id: "int", lieu_id: "int", marque: "text", modele: "text", numero_serie: "text", date_mise_service: "date", statut: "text", criticite: "text", responsable_id: "int", notes: "text", date_achat: "date", prix_achat: "num", fournisseur: "text", fin_garantie: "date", contrat_maintenance: "text", section_id: "int", lat: "num", lon: "num", contrat_id: "int", fournisseur_id: "int" },
+    select: `SELECT e.*, (SELECT nom FROM sections WHERE id=e.section_id) AS section, (SELECT titre FROM contrats WHERE id=e.contrat_id) AS contrat, (e.fin_garantie IS NOT NULL AND e.fin_garantie >= current_date) AS sous_garantie, c.nom AS categorie, (SELECT code || ' · ' || nom FROM equipements WHERE id=e.parent_id) AS parent, (SELECT count(*)::int FROM equipements x WHERE x.parent_id=e.id) AS nb_sous, l.chemin AS lieu, COALESCE(pl.nom, l.nom) AS site, ${NAME("u")} AS responsable`,
+    from: `FROM equipements e LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.racine_id LEFT JOIN users u ON u.id=e.responsable_id`,
+    fields: { code: "text", nom: "text", domaine: "text", categorie_id: "int", lieu_id: "int", parent_id: "int", marque: "text", modele: "text", numero_serie: "text", date_mise_service: "date", statut: "text", criticite: "text", responsable_id: "int", notes: "text", date_achat: "date", prix_achat: "num", fournisseur: "text", fin_garantie: "date", contrat_maintenance: "text", section_id: "int", lat: "num", lon: "num", contrat_id: "int", fournisseur_id: "int" },
     required: ["nom", "domaine"],
-    filters: { domaine: "e.domaine", statut: "e.statut", categorie_id: "e.categorie_id", lieu_id: "e.lieu_id", criticite: "e.criticite" },
+    filters: { domaine: "e.domaine", statut: "e.statut", categorie_id: "e.categorie_id", lieu_id: "e.lieu_id", criticite: "e.criticite", parent_id: "e.parent_id" },
     search: ["e.nom", "e.code", "e.marque", "e.modele", "e.numero_serie"],
     order: "e.domaine, e.code", write: "eq.w", del: "del", domcol: "e.domaine",
   },
@@ -116,7 +116,7 @@ const RES = {
     table: "lieux", alias: "l", key: "ref",
     select: `SELECT l.*, p.nom AS parent, (l.parent_id IS NULL) AS est_site`, from: `FROM lieux l LEFT JOIN lieux p ON p.id=l.parent_id`,
     fields: { nom: "text", domaine: "text", parent_id: "int", notes: "text", lat: "num", lon: "num" }, required: ["nom"],
-    filters: { domaine: "l.domaine" }, search: ["l.nom"], order: "COALESCE(p.nom, l.nom), (l.parent_id IS NOT NULL), l.nom", write: "ref.w", del: "del", domcol: "l.domaine", domNull: "l.domaine IS NULL",
+    filters: { domaine: "l.domaine" }, search: ["l.nom"], order: "l.chemin", write: "ref.w", del: "del", domcol: "l.domaine", domNull: "l.domaine IS NULL",
   },
   fournisseurs: {
     table: "fournisseurs", alias: "f", key: "frn", read: ["eq.w", "st.w", "ach", "journal"],
@@ -269,7 +269,7 @@ async function coutRows(where) {
       COALESCE(i.cout_externe,0)::float8 AS ext,
       COALESCE((SELECT sum(-m.delta * COALESCE(st.prix_unitaire,0)) FROM mouvements_stock m JOIN stocks st ON st.id=m.stock_id WHERE m.intervention_id=i.id AND m.delta<0),0)::float8 AS pieces
     FROM interventions i LEFT JOIN equipements e ON e.id=i.equipement_id LEFT JOIN categories c ON c.id=e.categorie_id LEFT JOIN sections sec ON sec.id=e.section_id
-    LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id ${where ? where + " AND" : "WHERE"} i.statut<>'annulee' ORDER BY d LIMIT 50000`, [await tauxDefaut()]);
+    LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.racine_id ${where ? where + " AND" : "WHERE"} i.statut<>'annulee' ORDER BY d LIMIT 50000`, [await tauxDefaut()]);
 }
 // Cache court (30 s) des lignes de coûts : le calcul porte sur toutes les interventions et bloque le serveur. Vidé à chaque écriture.
 const coutCache = new Map();
@@ -471,6 +471,8 @@ async function cloneProduction(sbId, perimetre) {
   const dom = perimetre !== "tous" ? ` AND domaine='${perimetre}'` : "";
   await q(`INSERT INTO equipements (code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,date_mise_service,statut,criticite,notes,sandbox_id)
     SELECT code,nom,domaine,categorie_id,lieu_id,marque,modele,numero_serie,date_mise_service,statut,criticite,notes,$1 FROM equipements WHERE sandbox_id IS NULL${dom}`, [sbId]);
+  await q(`UPDATE equipements ne SET parent_id = np.id FROM equipements oe JOIN equipements op ON op.id = oe.parent_id JOIN equipements np ON np.code = op.code AND np.sandbox_id = $1
+    WHERE ne.sandbox_id = $1 AND oe.sandbox_id IS NULL AND oe.code = ne.code AND oe.parent_id IS NOT NULL`, [sbId]);
   await q(`INSERT INTO stocks (reference,designation,type,domaine,quantite,unite,seuil_alerte,prix_unitaire,emplacement,fournisseur,notes,sandbox_id)
     SELECT reference,designation,type,domaine,quantite,unite,seuil_alerte,prix_unitaire,emplacement,fournisseur,notes,$1 FROM stocks WHERE sandbox_id IS NULL${dom}`, [sbId]);
   await q(`INSERT INTO stock_niveaux (stock_id, zone_id, quantite) SELECT ns.id, n.zone_id, n.quantite FROM stock_niveaux n
@@ -948,16 +950,16 @@ async function handle(req, segs, url, inject) {
   if (a === "sites" && b === "synthese" && method === "GET") {
     const wE = whereOf(ctx, "equipements"), wI = whereOf(ctx, "interventions"), wS = whereOf(ctx, "stocks");
     const sites = await q("SELECT id, nom, notes, lat::float8 AS lat, lon::float8 AS lon FROM lieux WHERE parent_id IS NULL ORDER BY nom");
-    const lieux = await q("SELECT id, nom, parent_id FROM lieux ORDER BY nom");
-    const eq = await q(`SELECT l.id AS lieu_id, COALESCE(l.parent_id,l.id) AS site_id, c.id AS cat_id, c.nom AS cat, e.domaine, e.statut, count(*)::int AS n FROM equipements e JOIN lieux l ON l.id=e.lieu_id LEFT JOIN categories c ON c.id=e.categorie_id ${wE} GROUP BY 1,2,3,4,5,6`);
-    const iv = await q(`SELECT COALESCE(l.parent_id,l.id) AS site_id, count(*)::int AS ouvertes, count(*) FILTER (WHERE i.priorite='urgente' OR i.date_prevue < current_date)::int AS critiques FROM interventions i JOIN equipements e ON e.id=i.equipement_id JOIN lieux l ON l.id=e.lieu_id ${wI ? wI + " AND" : "WHERE"} i.statut IN ('demandee','planifiee','en_cours','attente_pieces') GROUP BY 1`);
-    const zs = await q("SELECT z.id, z.nom, z.description, z.par_defaut, z.lieu_id, COALESCE(pl.id, l.id) AS site_id, l.nom AS lieu FROM zones_stockage z LEFT JOIN lieux l ON l.id=z.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id ORDER BY z.par_defaut DESC, z.nom");
+    const lieux = await q("SELECT id, nom, parent_id, racine_id, niveau, chemin FROM lieux ORDER BY chemin");
+    const eq = await q(`SELECT l.id AS lieu_id, COALESCE(l.racine_id,l.id) AS site_id, c.id AS cat_id, c.nom AS cat, e.domaine, e.statut, count(*)::int AS n FROM equipements e JOIN lieux l ON l.id=e.lieu_id LEFT JOIN categories c ON c.id=e.categorie_id ${wE} GROUP BY 1,2,3,4,5,6`);
+    const iv = await q(`SELECT COALESCE(l.racine_id,l.id) AS site_id, count(*)::int AS ouvertes, count(*) FILTER (WHERE i.priorite='urgente' OR i.date_prevue < current_date)::int AS critiques FROM interventions i JOIN equipements e ON e.id=i.equipement_id JOIN lieux l ON l.id=e.lieu_id ${wI ? wI + " AND" : "WHERE"} i.statut IN ('demandee','planifiee','en_cours','attente_pieces') GROUP BY 1`);
+    const zs = await q("SELECT z.id, z.nom, z.description, z.par_defaut, z.lieu_id, COALESCE(pl.id, l.id) AS site_id, l.nom AS lieu FROM zones_stockage z LEFT JOIN lieux l ON l.id=z.lieu_id LEFT JOIN lieux pl ON pl.id=l.racine_id ORDER BY z.par_defaut DESC, z.nom");
     const zn = await q(`SELECT n.zone_id, count(*) FILTER (WHERE n.quantite>0)::int AS articles, count(*) FILTER (WHERE n.quantite>0 AND s.seuil_alerte IS NOT NULL AND s.quantite<=s.seuil_alerte)::int AS alertes FROM stock_niveaux n JOIN stocks s ON s.id=n.stock_id ${wS} GROUP BY n.zone_id`);
     const znm = new Map(zn.map((x) => [x.zone_id, x]));
     const out = sites.map((st) => {
       const mine = eq.filter((x) => x.site_id === st.id), ivs = iv.find((x) => x.site_id === st.id) || { ouvertes: 0, critiques: 0 };
       const cats = new Map(); for (const x of mine) { const k = x.cat_id || 0; const c = cats.get(k) || { id: x.cat_id, nom: x.cat || "Sans catégorie", domaine: x.domaine, n: 0 }; c.n += x.n; cats.set(k, c); }
-      const espaces = lieux.filter((l) => l.parent_id === st.id).map((l) => ({ id: l.id, nom: l.nom, equipements: mine.filter((x) => x.lieu_id === l.id).reduce((t, x) => t + x.n, 0) }));
+      const espaces = lieux.filter((l) => l.racine_id === st.id).map((l) => ({ id: l.id, nom: l.chemin.slice(st.nom.length + 3), niveau: l.niveau, equipements: mine.filter((x) => x.lieu_id === l.id).reduce((t, x) => t + x.n, 0) }));
       const direct = mine.filter((x) => x.lieu_id === st.id).reduce((t, x) => t + x.n, 0);
       if (direct) espaces.unshift({ id: st.id, nom: "Directement sur le site", equipements: direct });
       const zones = zs.filter((z) => z.site_id === st.id).map((z) => ({ ...z, articles: znm.get(z.id)?.articles || 0, alertes: znm.get(z.id)?.alertes || 0 }));
@@ -972,8 +974,8 @@ async function handle(req, segs, url, inject) {
     let E = whereOf(ctx, "equipements"), S = whereOf(ctx, "stocks"), I = whereOf(ctx, "interventions"), P = whereOf(ctx, "plans");
     const siteId = url.searchParams.get("site") ? idOf(url.searchParams.get("site")) : null;
     if (siteId) {
-      const cE = `e.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR parent_id=${N(siteId)})`;
-      const cS = `s.id IN (SELECT n.stock_id FROM stock_niveaux n JOIN zones_stockage z ON z.id=n.zone_id WHERE z.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR parent_id=${N(siteId)}))`;
+      const cE = `e.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR racine_id=${N(siteId)})`;
+      const cS = `s.id IN (SELECT n.stock_id FROM stock_niveaux n JOIN zones_stockage z ON z.id=n.zone_id WHERE z.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR racine_id=${N(siteId)}))`;
       const wrap = (w, c) => (w ? `${w} AND ${c}` : `WHERE ${c}`);
       E = wrap(E, cE); I = wrap(I, cE); P = wrap(P, cE); S = wrap(S, cS);
     }
@@ -1020,10 +1022,10 @@ async function handle(req, segs, url, inject) {
     need(ctx, "iv.w", "journal");
     const jours = Math.min(730, Math.max(30, parseInt(url.searchParams.get("jours") || "365", 10) || 365));
     const siteId = url.searchParams.get("site") ? idOf(url.searchParams.get("site")) : null;
-    const cSite = siteId ? `e.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR parent_id=${N(siteId)})` : "TRUE";
+    const cSite = siteId ? `e.lieu_id IN (SELECT id FROM lieux WHERE id=${N(siteId)} OR racine_id=${N(siteId)})` : "TRUE";
     const wrap = (w, ...c) => (w ? `${w} AND ${c.join(" AND ")}` : `WHERE ${c.join(" AND ")}`);
     const I = whereOf(ctx, "interventions"), E = whereOf(ctx, "equipements");
-    const J = `LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id`;
+    const J = `LEFT JOIN lieux l ON l.id=e.lieu_id LEFT JOIN lieux pl ON pl.id=l.racine_id`;
     const SID = `COALESCE(pl.id, l.id, 0)`, SNOM = `COALESCE(pl.nom, l.nom, 'Sans site')`;
     const per = `i.date_demande > now() - interval '${N(jours)} days'`;
     const cost = (extra) => `SELECT COALESCE(sum(-m.delta * COALESCE(s.prix_unitaire,0)),0)::float8 AS cout, count(*) FILTER (WHERE s.prix_unitaire IS NULL)::int AS sans_prix FROM mouvements_stock m JOIN stocks s ON s.id=m.stock_id JOIN interventions i ON i.id=m.intervention_id LEFT JOIN equipements e ON e.id=i.equipement_id ${J} ${wrap(I, "m.delta<0", `m.created_at > now() - interval '${N(jours)} days'`, cSite)} ${extra || ""}`;
@@ -1415,9 +1417,9 @@ async function handle(req, segs, url, inject) {
   if (a === "zones") {
     if (method === "GET") {
       if (has(ctx, "iv.own") && !has(ctx, "st.w")) fail(403, "Droits insuffisants pour cette action");
-      return json(await q(`SELECT z.*, COALESCE(pl.nom || ' › ' || l.nom, l.nom) AS lieu,
+      return json(await q(`SELECT z.*, l.chemin AS lieu,
         (SELECT count(*)::int FROM stock_niveaux n JOIN stocks st ON st.id=n.stock_id WHERE n.zone_id=z.id AND n.quantite>0 AND st.sandbox_id IS NULL) AS articles
-        FROM zones_stockage z LEFT JOIN lieux l ON l.id=z.lieu_id LEFT JOIN lieux pl ON pl.id=l.parent_id ORDER BY z.par_defaut DESC, z.nom`));
+        FROM zones_stockage z LEFT JOIN lieux l ON l.id=z.lieu_id LEFT JOIN lieux pl ON pl.id=l.racine_id ORDER BY z.par_defaut DESC, z.nom`));
     }
     need(ctx, "ref.w");
     if (method === "POST" && !b) {
@@ -1565,7 +1567,9 @@ async function handle(req, segs, url, inject) {
     const interventions = await q(`${RES.interventions.select} ${RES.interventions.from} ${whereOf(ctx, "interventions", ["i.equipement_id=$1"])} ORDER BY i.date_demande DESC LIMIT 50`, [id]);
     const plans = ctx.me.role === "prestataire" ? [] : await q(`${RES.plans.select} ${RES.plans.from} ${whereOf(ctx, "plans", ["p.equipement_id=$1"])} ORDER BY p.prochaine_date`, [id]);
     const compteurs = ctx.me.role === "prestataire" ? [] : await q(`${RES.compteurs.select} ${RES.compteurs.from} ${whereOf(ctx, "compteurs", ["k.equipement_id=$1"])} ORDER BY k.nom`, [id]);
-    return json({ equipement, interventions, plans, compteurs });
+    const sous_ensembles = await q(`SELECT e.id, e.code, e.nom, e.statut, (SELECT count(*)::int FROM equipements x WHERE x.parent_id=e.id) AS nb_sous ${RES.equipements.from} ${whereOf(ctx, "equipements", ["e.parent_id=$1"])} ORDER BY e.code`, [id]);
+    const ancetres = equipement.parent_id ? await q("WITH RECURSIVE anc AS (SELECT id, code, nom, parent_id, 1 AS n FROM equipements WHERE id=$1 UNION ALL SELECT e.id, e.code, e.nom, e.parent_id, anc.n + 1 FROM equipements e JOIN anc ON e.id = anc.parent_id WHERE anc.n < 10) SELECT id, code, nom FROM anc ORDER BY n DESC", [equipement.parent_id]) : [];
+    return json({ equipement, interventions, plans, compteurs, sous_ensembles, ancetres });
   }
 
   if (a === "stocks" && c === "mouvements" && method === "GET") {
@@ -1868,7 +1872,7 @@ async function handle(req, segs, url, inject) {
     const ct = await getOne(ctx, "contrats", id);
     if (!ct) fail(404, "Introuvable");
     const [equipements, interventions] = await Promise.all([
-      q(`SELECT e.id, e.code, e.nom, e.statut, e.domaine, COALESCE(pl.nom || ' › ' || l.nom, l.nom) AS lieu ${RES.equipements.from} ${whereOf(ctx, "equipements", ["e.contrat_id=$1"])} ORDER BY e.code LIMIT 500`, [id]),
+      q(`SELECT e.id, e.code, e.nom, e.statut, e.domaine, l.chemin AS lieu ${RES.equipements.from} ${whereOf(ctx, "equipements", ["e.contrat_id=$1"])} ORDER BY e.code LIMIT 500`, [id]),
       q(`${RES.interventions.select}, (i.type='curatif' AND $2::float8 IS NOT NULL AND COALESCE(i.date_cloture, now()) > i.date_demande + ($2::float8 * interval '1 hour')) AS sla_depassee ${RES.interventions.from} ${whereOf(ctx, "interventions", ["e.contrat_id=$1"])} ORDER BY i.date_demande DESC LIMIT 50`, [id, ct.sla_delai_h]),
     ]);
     return json({ contrat: ct, equipements, interventions });
@@ -2083,7 +2087,7 @@ async function handle(req, segs, url, inject) {
       if (url.searchParams.get("ouvertes") === "1") where.push("i.statut IN ('demandee','planifiee','en_cours','attente_pieces')");
       if (url.searchParams.get("mine") === "1") { params.push(me.id); where.push(`(i.assigne_id=$${params.length} OR i.demandeur_id=$${params.length})`); }
     }
-    if (a === "equipements" && url.searchParams.get("site")) { params.push(url.searchParams.get("site")); where.push(`(l.id=$${params.length} OR l.parent_id=$${params.length})`); }
+    if (a === "equipements" && url.searchParams.get("site")) { params.push(url.searchParams.get("site")); where.push(`(l.id=$${params.length} OR l.racine_id=$${params.length})`); }
     if (a === "stocks" && url.searchParams.get("zone")) { params.push(idOf(url.searchParams.get("zone"))); where.push(`EXISTS (SELECT 1 FROM stock_niveaux n WHERE n.stock_id=s.id AND n.quantite>0 AND n.zone_id=$${params.length})`); }
     if (a === "stocks" && url.searchParams.get("alerte") === "1") where.push("(s.seuil_alerte > 0 AND s.quantite <= s.seuil_alerte)");
     // Pagination : ?limit=N (1 à 5000, 2000 par défaut) ; l'en-tête x-total-count donne le nombre total de lignes correspondantes.
@@ -2098,6 +2102,7 @@ async function handle(req, segs, url, inject) {
     return row ? json(row) : fail(404, "Introuvable");
   }
 
+  const checkParent = async (c, pid) => { if (!(await getOne(c, "equipements", pid))) fail(400, "Équipement parent introuvable"); };
   const checkEquip = async (eid) => { if (eid && !(await getOne(ctx, "equipements", eid))) fail(400, "Équipement introuvable"); };
 
   if (method === "POST") {
@@ -2118,6 +2123,7 @@ async function handle(req, segs, url, inject) {
     if (d.fields.domaine && d.required.includes("domaine") && cols.indexOf("domaine") < 0 && ctx.me.perimetre !== "tous") { cols.push("domaine"); vals.push(ctx.me.perimetre); }
     if (d.fields.domaine) checkDomain(ctx, gi("domaine"));
     if (a === "interventions" || a === "plans" || a === "compteurs") await checkEquip(gi("equipement_id"));
+    if (a === "equipements" && gi("parent_id")) await checkParent(ctx, gi("parent_id"));
     if (a === "plans") await preparerPlan(ctx, cols, vals, null);
     if (a === "compteurs") await preparerCompteur(ctx, cols, vals, null);
     if (a === "equipements") {
@@ -2162,6 +2168,7 @@ async function handle(req, segs, url, inject) {
     if (!cols.length && !qtyDelta) fail(400, "Rien à modifier");
     if (d.fields.domaine && cols.includes("domaine")) checkDomain(ctx, vals[cols.indexOf("domaine")]);
     if ((a === "interventions" || a === "plans" || a === "compteurs") && cols.includes("equipement_id")) await checkEquip(vals[cols.indexOf("equipement_id")]);
+    if (a === "equipements" && cols.includes("parent_id") && vals[cols.indexOf("parent_id")]) await checkParent(ctx, vals[cols.indexOf("parent_id")]);
     if (a === "plans") await preparerPlan(ctx, cols, vals, current);
     if (a === "compteurs") await preparerCompteur(ctx, cols, vals, current);
     const sets = cols.map((c2, i) => `${c2}=$${i + 1}`);
@@ -2179,7 +2186,8 @@ async function handle(req, segs, url, inject) {
     const id = idOf(b);
     if (!(await getOne(ctx, a, id))) fail(404, "Introuvable");
     if (a === "compteurs") { const n = Number((await q("SELECT count(*)::int AS n FROM plans_preventifs WHERE compteur_id=$1", [id]))[0].n); if (n) fail(409, `Ce compteur sert à ${n} plan(s) préventif(s) : modifiez ou supprimez-les d'abord`); }
-    if (a === "lieux" && (await q("SELECT 1 FROM lieux WHERE parent_id=$1 LIMIT 1", [id])).length) fail(409, "Ce site contient des espaces : supprimez-les d'abord");
+    if (a === "lieux" && (await q("SELECT 1 FROM lieux WHERE parent_id=$1 LIMIT 1", [id])).length) fail(409, "Ce lieu contient des sous-lieux : supprimez-les ou déplacez-les d'abord");
+    if (a === "equipements" && (await q("SELECT 1 FROM equipements WHERE parent_id=$1 LIMIT 1", [id])).length) fail(409, "Cet équipement a des sous-ensembles : supprimez-les ou rattachez-les ailleurs d'abord");
     if (a === "equipements") await deleteDocuments("entite='intervention' AND entite_id IN (SELECT id FROM interventions WHERE equipement_id=$1)", [id]);
     if (a === "equipements" || a === "interventions") await deleteDocuments("entite=$1 AND entite_id=$2", [a === "equipements" ? "equipement" : "intervention", id]);
     await q(`DELETE FROM ${d.table} WHERE id=$1`, [id]);
@@ -2202,6 +2210,7 @@ function errorResponse(e) {
   {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
     if (e instanceof SyntaxError) return json({ error: "Requête invalide" }, 400);
+    if (e?.code === "P0001") return json({ error: e.message }, 400);
     if (e?.code === "23505") return json({ error: "Valeur déjà utilisée (doublon)" }, 409);
     if (e?.code === "23514" || e?.code === "22P02") return json({ error: "Valeur non autorisée" }, 400);
     if (e?.code === "23502") return json({ error: "Un champ obligatoire est vide" }, 400);
