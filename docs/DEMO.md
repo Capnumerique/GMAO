@@ -57,7 +57,8 @@ Compte **formateur** : un **bac à sable** cloné du parc réel ; une propositio
 **Double authentification**, **journal inaltérable** (bouton « Vérifier l'intégrité »), **registre RGPD** avec export et anonymisation. Plus de 700 tests automatiques.
 
 ## 9. Conclusion (30 s)
-Reste à faire : mise en service sur la VM (HTTPS, e-mails, sauvegardes), recette avec Caroline Duchet, compléments du cahier des charges (nomenclatures de pièces, base documentaire). **Questions.**
+Reste à faire : mise en service sur nos serveurs internes (VM, DNS et certificat : gérés en interne, pas de blocage), recette avec Caroline Duchet, compléments du cahier des charges (nomenclatures de pièces, base documentaire).
+**Ce que je demande à mon interlocuteur** : (1) son feu vert pour présenter le projet plus haut ; (2) une **adresse e-mail d'envoi dédiée** (du type `gmao@…`) avec ses paramètres SMTP (serveur, port, identifiant, mot de passe), pour que les alertes, le résumé hebdomadaire et les réponses aux demandes partent d'une adresse Promeo. **Questions.**
 
 ## Si le temps manque
 Couper dans l'ordre : 8, puis 5, puis la demande d'achat de l'étape 3. Ne jamais couper l'étape 2 : c'est la plus parlante.
