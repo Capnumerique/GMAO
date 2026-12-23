@@ -60,6 +60,12 @@ Compte **formateur** : un **bac à sable** cloné du parc réel ; une propositio
 Reste à faire : mise en service sur nos serveurs internes (VM, DNS et certificat : gérés en interne, pas de blocage), recette avec Caroline Duchet, compléments du cahier des charges (nomenclatures de pièces, base documentaire).
 **Ce que je demande à mon interlocuteur** : (1) son feu vert pour présenter le projet plus haut ; (2) une **adresse e-mail d'envoi dédiée** (du type `gmao@…`) avec ses paramètres SMTP (serveur, port, identifiant, mot de passe), pour que les alertes, le résumé hebdomadaire et les réponses aux demandes partent d'une adresse Promeo. **Questions.**
 
+## Page de décision (à projeter après la démo, 2 à 3 minutes) — voir `COUVERTURE_CDC.md`
+- **Couverture** : 98 exigences : 59 faites, 22 partielles, 15 non faites (dont 9 reports décidés : hors connexion, SSO, API, IoT, multilingue…), 2 sans objet. Sur le périmètre V1 : 68 % faites, 80 % avec les partielles.
+- **Vrais restes** : planning d'occupation des équipements, nomenclatures de pièces, base documentaire (recherche, versions, retours d'expérience), test d'intrusion.
+- **Mise en service** : serveurs internes, DNS et certificat gérés en interne ; reste la recette avec la MOA.
+- **Demande** : feu vert pour présenter plus haut + adresse d'envoi des e-mails.
+
 ## Si le temps manque
 Couper dans l'ordre : 8, puis 5, puis la demande d'achat de l'étape 3. Ne jamais couper l'étape 2 : c'est la plus parlante.
 
